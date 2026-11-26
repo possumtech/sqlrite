@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { promisify } from "node:util";
 import { SqlRiteSync } from "../../SqlRite.js";
 import SqlRiteCore from "../../SqlRiteCore.js";
 
 const run = promisify(execFile);
-const DIR = "sql_migrate";
-const DB = `${DIR}/app.db`;
+const SQLRITE_URL = new URL("../../SqlRite.js", import.meta.url).href;
+let DIR = "";
+let DB = "";
 
 // v1 and v2 of the same app's sql dir. CREATE TABLE and ALTER TABLE are
 // deliberately NOT idempotent: any re-run of an applied migration throws.
 before(() => {
+	DIR = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-migrate-"));
+	DB = path.join(DIR, "app.db");
 	fs.mkdirSync(`${DIR}/m1`, { recursive: true });
 	fs.mkdirSync(`${DIR}/m2`, { recursive: true });
 	fs.writeFileSync(
@@ -91,8 +96,8 @@ describe("-- MIGRATE (#12)", () => {
 		const seedDb = `${DIR}/seed.db`;
 		fs.writeFileSync(
 			`${DIR}/opener.mjs`,
-			`import SqlRite from "../SqlRite.js";\n` +
-				`const sql = await SqlRite.open({ path: "${seedDb}", dir: "${seed}", readers: 1 });\n` +
+			`import SqlRite from ${JSON.stringify(SQLRITE_URL)};\n` +
+				`const sql = await SqlRite.open({ path: ${JSON.stringify(seedDb)}, dir: ${JSON.stringify(seed)}, readers: 1 });\n` +
 				`await sql.close();\n`,
 		);
 		// Both processes race the same pending migration; BEGIN IMMEDIATE + the

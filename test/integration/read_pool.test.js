@@ -1,18 +1,24 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import SqlRite from "../../SqlRite.js";
 
-const DIR = "sql_read_pool";
-const DB = `${DIR}/pool.db`;
-const FUNCTION_DIR = `${DIR}/functions`;
-const FUNCTIONS = [`${FUNCTION_DIR}/sleep.js`, `${FUNCTION_DIR}/workerId.js`];
+let DIR = "";
+let DB = "";
+let FUNCTION_DIR = "";
+let FUNCTIONS = [];
 
 before(() => {
+	DIR = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-read-pool-"));
+	DB = path.join(DIR, "pool.db");
+	FUNCTION_DIR = path.join(DIR, "functions");
+	FUNCTIONS = [path.join(FUNCTION_DIR, "sleep.js"), path.join(FUNCTION_DIR, "workerId.js")];
 	fs.mkdirSync(FUNCTION_DIR, { recursive: true });
 	fs.writeFileSync(
-		`${DIR}/001.sql`,
+		path.join(DIR, "001.sql"),
 		"-- INIT: t\nCREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, v INTEGER) STRICT;\n" +
 			"-- INIT: workers\nCREATE TABLE IF NOT EXISTS workers (id INTEGER NOT NULL) STRICT;\n" +
 			"-- EXEC: recordWriter\nDELETE FROM workers; INSERT INTO workers (id) VALUES (workerId());\n" +
@@ -23,14 +29,14 @@ before(() => {
 			"-- PREP: addItem\nINSERT INTO t (id, v) VALUES ($id, $v) RETURNING id, v;",
 	);
 	fs.writeFileSync(
-		`${FUNCTION_DIR}/sleep.js`,
+		path.join(FUNCTION_DIR, "sleep.js"),
 		"export default (ms) => {\n" +
 			"\tAtomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(ms));\n" +
 			"\treturn ms;\n" +
 			"};\n",
 	);
 	fs.writeFileSync(
-		`${FUNCTION_DIR}/workerId.js`,
+		path.join(FUNCTION_DIR, "workerId.js"),
 		'import { threadId } from "node:worker_threads";\nexport default () => threadId;\n',
 	);
 });

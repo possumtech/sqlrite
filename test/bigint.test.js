@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import SqlRite, { SqlRiteSync } from "../SqlRite.js";
 
-const DIR = "sql_bigint";
+let DIR = "";
 const OVER_2_53 = 9007199254740993n; // 2^53 + 1
 
 before(() => {
-	fs.mkdirSync(DIR, { recursive: true });
+	DIR = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-bigint-"));
 	fs.writeFileSync(
-		`${DIR}/001.sql`,
+		path.join(DIR, "001.sql"),
 		"-- INIT: t\nCREATE TABLE ledger (amount INTEGER NOT NULL) STRICT;\n" +
 			"-- PREP: add\nINSERT INTO ledger (amount) VALUES ($amount);\n" +
 			"-- PREP: addAt bigint\nINSERT INTO ledger (rowid, amount) VALUES ($rowid, $amount);\n" +

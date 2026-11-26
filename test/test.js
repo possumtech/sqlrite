@@ -1,40 +1,56 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { after, describe, test } from "node:test";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
 import SqlRite, { SqlRiteSync } from "../SqlRite.js";
 
-// Setup test environment
-fs.mkdirSync("sql", { recursive: true });
-fs.writeFileSync(
-	"sql/001-init.sql",
-	"-- INIT: createEmployees\nCREATE TABLE IF NOT EXISTS employees (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, position TEXT NOT NULL, salary REAL NOT NULL);\n" +
-		"-- INIT: createEquipment\nCREATE TABLE equipment (id INTEGER PRIMARY KEY, employee_id INTEGER, name TEXT, FOREIGN KEY(employee_id) REFERENCES employees(id));\n" +
-		"-- EXEC: createSyncTest\nCREATE TABLE sync_test (id INTEGER);\n" +
-		"-- EXEC: insertSyncTest\nINSERT INTO sync_test VALUES (1);\n" +
-		"-- EXEC: createAsyncTest\nCREATE TABLE async_test (id INTEGER);",
-);
-fs.writeFileSync(
-	"sql/002-data.sql",
-	"-- PREP: addEmployee\nINSERT INTO employees (name, position, salary) VALUES ($name, $position, $salary);\n" +
-		"-- PREP: addEquipment\nINSERT INTO equipment (employee_id, name) VALUES ($employee_id, $name);\n" +
-		"-- PREP: getPositions\nSELECT name, position FROM employees;\n-- PREP: getHighestPaidEmployee\nSELECT * FROM employees ORDER BY salary DESC LIMIT 1;\n-- EXEC: deleteTable\nDROP TABLE IF EXISTS sync_test;",
-);
+let ROOT = "";
+let SQL_DIR = "";
+let DB_FN_DIR = "";
 
-fs.mkdirSync("db_fn", { recursive: true });
-fs.writeFileSync(
-	"db_fn/double.js",
-	"export const deterministic = true;\nexport default (x) => x * 2;\n",
-);
-fs.writeFileSync("db_fn/greet.js", `export default (name) => \`hello \${name}\`;\n`);
+before(() => {
+	ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-main-"));
+	SQL_DIR = path.join(ROOT, "sql");
+	DB_FN_DIR = path.join(ROOT, "db_fn");
+
+	fs.mkdirSync(SQL_DIR, { recursive: true });
+	fs.writeFileSync(
+		path.join(SQL_DIR, "001-init.sql"),
+		"-- INIT: createEmployees\nCREATE TABLE IF NOT EXISTS employees (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, position TEXT NOT NULL, salary REAL NOT NULL);\n" +
+			"-- INIT: createEquipment\nCREATE TABLE equipment (id INTEGER PRIMARY KEY, employee_id INTEGER, name TEXT, FOREIGN KEY(employee_id) REFERENCES employees(id));\n" +
+			"-- EXEC: createSyncTest\nCREATE TABLE sync_test (id INTEGER);\n" +
+			"-- EXEC: insertSyncTest\nINSERT INTO sync_test VALUES (1);\n" +
+			"-- EXEC: createAsyncTest\nCREATE TABLE async_test (id INTEGER);",
+	);
+	fs.writeFileSync(
+		path.join(SQL_DIR, "002-data.sql"),
+		"-- PREP: addEmployee\nINSERT INTO employees (name, position, salary) VALUES ($name, $position, $salary);\n" +
+			"-- PREP: addEquipment\nINSERT INTO equipment (employee_id, name) VALUES ($employee_id, $name);\n" +
+			"-- PREP: getPositions\nSELECT name, position FROM employees;\n-- PREP: getHighestPaidEmployee\nSELECT * FROM employees ORDER BY salary DESC LIMIT 1;\n-- EXEC: deleteTable\nDROP TABLE IF EXISTS sync_test;",
+	);
+
+	fs.mkdirSync(DB_FN_DIR, { recursive: true });
+	fs.writeFileSync(
+		path.join(DB_FN_DIR, "double.js"),
+		"export const deterministic = true;\nexport default (x) => x * 2;\n",
+	);
+	fs.writeFileSync(
+		path.join(DB_FN_DIR, "greet.js"),
+		`export default (name) => \`hello \${name}\`;\n`,
+	);
+});
 
 after(() => {
-	fs.rmSync("sql", { recursive: true, force: true });
-	fs.rmSync("sql2", { recursive: true, force: true });
-	fs.rmSync("db_fn", { recursive: true, force: true });
+	fs.rmSync(ROOT, { recursive: true, force: true });
 });
 
 describe("SqlRiteSync", () => {
-	const sql = new SqlRiteSync({ dir: "sql" });
+	let sql;
+
+	before(() => {
+		sql = new SqlRiteSync({ dir: SQL_DIR });
+	});
 
 	test("initialization and INIT chunks", () => {
 		const res = sql.getPositions.all();
@@ -75,7 +91,7 @@ describe("SqlRite (Async)", () => {
 	});
 
 	test("enforces foreign key constraints", async () => {
-		const sql = await SqlRite.open({ dir: "sql" });
+		const sql = await SqlRite.open({ dir: SQL_DIR });
 		await assert.rejects(
 			async () => await sql.addEquipment.run({ employee_id: 999, name: "Laptop" }),
 			/FOREIGN KEY constraint failed/,
@@ -84,7 +100,7 @@ describe("SqlRite (Async)", () => {
 	});
 
 	test("errors cross the worker boundary as real Errors", async () => {
-		const sql = await SqlRite.open({ dir: "sql" });
+		const sql = await SqlRite.open({ dir: SQL_DIR });
 		const err = await sql.addEquipment.run({ employee_id: 999, name: "X" }).catch((e) => e);
 		assert.ok(err instanceof Error, "rejection must be an Error instance");
 		assert.match(err.message, /FOREIGN KEY constraint failed/);
@@ -93,13 +109,13 @@ describe("SqlRite (Async)", () => {
 	});
 
 	test("READY signal and methods setup (via open)", async () => {
-		const sql = await SqlRite.open({ dir: "sql" });
+		const sql = await SqlRite.open({ dir: SQL_DIR });
 		assert.strictEqual(typeof sql.addEmployee.run, "function");
 		await sql.close();
 	});
 
 	test("PREP methods", async () => {
-		const sql = await SqlRite.open({ dir: "sql" });
+		const sql = await SqlRite.open({ dir: SQL_DIR });
 		await sql.addEmployee.run({
 			name: "Async User",
 			position: "Lead",
@@ -111,27 +127,28 @@ describe("SqlRite (Async)", () => {
 	});
 
 	test("EXEC methods", async () => {
-		const sql = await SqlRite.open({ dir: "sql" });
+		const sql = await SqlRite.open({ dir: SQL_DIR });
 		await sql.createAsyncTest();
 		await sql.close();
 	});
 
 	test("close()", async () => {
-		const sql = await SqlRite.open({ dir: "sql" });
+		const sql = await SqlRite.open({ dir: SQL_DIR });
 		await sql.close();
 	});
 });
 
 test("REGEXP function", () => {
-	fs.mkdirSync("sql_regex", { recursive: true });
+	const dir = path.join(ROOT, "sql_regex");
+	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
-		"sql_regex/001.sql",
+		path.join(dir, "001.sql"),
 		"-- INIT: createItems\nCREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT;\n" +
 			"-- PREP: addItem\nINSERT INTO items (name) VALUES ($name);\n" +
 			"-- PREP: findByRegex\nSELECT name FROM items WHERE name REGEXP $pattern ORDER BY name;",
 	);
 
-	const sql = new SqlRiteSync({ dir: "sql_regex" });
+	using sql = new SqlRiteSync({ dir });
 	sql.addItem.run({ name: "alice" });
 	sql.addItem.run({ name: "bob" });
 	sql.addItem.run({ name: "alicia" });
@@ -144,38 +161,34 @@ test("REGEXP function", () => {
 
 	const none = sql.findByRegex.all({ pattern: "^zzz" });
 	assert.strictEqual(none.length, 0);
-
-	sql.close();
-	fs.rmSync("sql_regex", { recursive: true, force: true });
 });
 
 test("REGEXP yields NULL when either operand is NULL", () => {
-	fs.mkdirSync("sql_regex_null", { recursive: true });
+	const dir = path.join(ROOT, "sql_regex_null");
+	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
-		"sql_regex_null/001.sql",
+		path.join(dir, "001.sql"),
 		"-- PREP: match\nSELECT $subject REGEXP $pattern AS r;",
 	);
 
-	const sql = new SqlRiteSync({ dir: "sql_regex_null" });
+	using sql = new SqlRiteSync({ dir });
 	// a NULL pattern must not compile to /null/ and match the literal text "null"
 	assert.strictEqual(sql.match.get({ subject: "null", pattern: null }).r, null);
 	assert.strictEqual(sql.match.get({ subject: null, pattern: "^a" }).r, null);
 	assert.strictEqual(sql.match.get({ subject: "abc", pattern: "^a" }).r, 1);
-
-	sql.close();
-	fs.rmSync("sql_regex_null", { recursive: true, force: true });
 });
 
 test("REGEXP inline flags", () => {
-	fs.mkdirSync("sql_regex_flags", { recursive: true });
+	const dir = path.join(ROOT, "sql_regex_flags");
+	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
-		"sql_regex_flags/001.sql",
+		path.join(dir, "001.sql"),
 		"-- INIT: createItems\nCREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT;\n" +
 			"-- PREP: addItem\nINSERT INTO items (name) VALUES ($name);\n" +
 			"-- PREP: findByRegex\nSELECT name FROM items WHERE name REGEXP $pattern ORDER BY name;",
 	);
 
-	const sql = new SqlRiteSync({ dir: "sql_regex_flags" });
+	using sql = new SqlRiteSync({ dir });
 	sql.addItem.run({ name: "Alice" });
 	sql.addItem.run({ name: "alicia" });
 	sql.addItem.run({ name: "BOB" });
@@ -199,19 +212,17 @@ test("REGEXP inline flags", () => {
 	assert.deepStrictEqual(names("(?y)lic"), []);
 	// genuinely invalid flags still fail hard (RegExp constructor rejects them)
 	assert.throws(() => names("(?z)ali"), /Invalid flags/);
-
-	sql.close();
-	fs.rmSync("sql_regex_flags", { recursive: true, force: true });
 });
 
 test("REGEXP pattern cache is bounded (LRU eviction keeps matching correct)", () => {
-	fs.mkdirSync("sql_regex_lru", { recursive: true });
+	const dir = path.join(ROOT, "sql_regex_lru");
+	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
-		"sql_regex_lru/001.sql",
+		path.join(dir, "001.sql"),
 		"-- PREP: match\nSELECT $subject REGEXP $pattern AS r;",
 	);
 
-	const sql = new SqlRiteSync({ dir: "sql_regex_lru" });
+	using sql = new SqlRiteSync({ dir });
 	// overflow the 256-entry bound with distinct runtime patterns
 	for (let i = 0; i < 300; i++) {
 		assert.strictEqual(sql.match.get({ subject: `x${i}`, pattern: `^x${i}$` }).r, 1);
@@ -219,21 +230,19 @@ test("REGEXP pattern cache is bounded (LRU eviction keeps matching correct)", ()
 	// evicted long ago — recompiles and still matches; recent entry hits the cache
 	assert.strictEqual(sql.match.get({ subject: "x0", pattern: "^x0$" }).r, 1);
 	assert.strictEqual(sql.match.get({ subject: "x299", pattern: "^x299$" }).r, 1);
-
-	sql.close();
-	fs.rmSync("sql_regex_lru", { recursive: true, force: true });
 });
 
 test("uuid() function", () => {
-	fs.mkdirSync("sql_uuid", { recursive: true });
+	const dir = path.join(ROOT, "sql_uuid");
+	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
-		"sql_uuid/001.sql",
+		path.join(dir, "001.sql"),
 		"-- INIT: createTokens\nCREATE TABLE tokens (id TEXT PRIMARY KEY DEFAULT (uuid()), label TEXT NOT NULL) STRICT;\n" +
 			"-- PREP: addToken\nINSERT INTO tokens (label) VALUES ($label) RETURNING id;\n" +
 			"-- PREP: getToken\nSELECT * FROM tokens WHERE id = $id;",
 	);
 
-	const sql = new SqlRiteSync({ dir: "sql_uuid" });
+	using sql = new SqlRiteSync({ dir });
 	const { id } = sql.addToken.get({ label: "first" });
 	assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
@@ -242,37 +251,34 @@ test("uuid() function", () => {
 
 	const row = sql.getToken.get({ id });
 	assert.strictEqual(row.label, "first");
-
-	sql.close();
-	fs.rmSync("sql_uuid", { recursive: true, force: true });
 });
 
 test("INIT params templating", () => {
-	fs.mkdirSync("sql_init_params", { recursive: true });
+	const dir = path.join(ROOT, "sql_init_params");
+	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
-		"sql_init_params/001.sql",
+		path.join(dir, "001.sql"),
 		"-- INIT: configure\nPRAGMA cache_size = $cacheSize;\n" +
 			"-- PREP: getCacheSize\nPRAGMA cache_size;",
 	);
-	const sql = new SqlRiteSync({
-		dir: "sql_init_params",
+	using sql = new SqlRiteSync({
+		dir,
 		params: { cacheSize: 5000 },
 	});
 	const row = sql.getCacheSize.get();
 	assert.strictEqual(row.cache_size, 5000);
-	sql.close();
-	fs.rmSync("sql_init_params", { recursive: true, force: true });
 });
 
 test("EXEC params templating", () => {
-	fs.mkdirSync("sql_exec_params", { recursive: true });
+	const dir = path.join(ROOT, "sql_exec_params");
+	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
-		"sql_exec_params/001.sql",
+		path.join(dir, "001.sql"),
 		"-- INIT: createTable\nCREATE TABLE kv (key TEXT, val TEXT) STRICT;\n" +
 			"-- EXEC: insertKv\nINSERT INTO kv VALUES ($key, $val);\n" +
 			"-- PREP: getAll\nSELECT * FROM kv;",
 	);
-	const sql = new SqlRiteSync({ dir: "sql_exec_params" });
+	using sql = new SqlRiteSync({ dir });
 	sql.insertKv({ key: "name", val: "Alice" });
 	sql.insertKv({ key: "role", val: "O'Brien" });
 	const rows = sql.getAll.all();
@@ -282,86 +288,79 @@ test("EXEC params templating", () => {
 	// a missing param must throw at the boundary, not silently insert NULL
 	assert.throws(() => sql.insertKv({ key: "only" }), /unbound parameter \$val in EXEC insertKv/);
 	assert.strictEqual(sql.getAll.all().length, 2, "the failed call must not have written");
-	sql.close();
-	fs.rmSync("sql_exec_params", { recursive: true, force: true });
 });
 
 test("EXEC params templating (async)", async () => {
-	fs.mkdirSync("sql_exec_async", { recursive: true });
+	const dir = path.join(ROOT, "sql_exec_async");
+	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
-		"sql_exec_async/001.sql",
+		path.join(dir, "001.sql"),
 		"-- INIT: createTable\nCREATE TABLE kv (key TEXT, val TEXT) STRICT;\n" +
 			"-- EXEC: insertKv\nINSERT INTO kv VALUES ($key, $val);\n" +
 			"-- PREP: getAll\nSELECT * FROM kv;",
 	);
-	const sql = await SqlRite.open({ dir: "sql_exec_async" });
+	await using sql = await SqlRite.open({ dir });
 	await sql.insertKv({ key: "x", val: "y" });
 	const rows = await sql.getAll.all();
 	assert.strictEqual(rows.length, 1);
 	assert.strictEqual(rows[0].key, "x");
-	await sql.close();
-	fs.rmSync("sql_exec_async", { recursive: true, force: true });
 });
 
 test("custom functions (sync via open)", async () => {
-	fs.mkdirSync("sql_fn", { recursive: true });
+	const dir = path.join(ROOT, "sql_fn");
+	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
-		"sql_fn/001.sql",
+		path.join(dir, "001.sql"),
 		"-- INIT: t\nCREATE TABLE t (val INTEGER) STRICT;\n" +
 			"-- PREP: getDouble\nSELECT double($x) as result;",
 	);
-	const sql = await SqlRiteSync.open({ dir: "sql_fn", functions: ["./db_fn/double.js"] });
+	using sql = await SqlRiteSync.open({ dir, functions: [path.join(DB_FN_DIR, "double.js")] });
 	const row = sql.getDouble.get({ x: 5 });
 	assert.strictEqual(row.result, 10);
-	sql.close();
-	fs.rmSync("sql_fn", { recursive: true, force: true });
 });
 
 test("custom functions (async)", async () => {
-	fs.mkdirSync("sql_fn2", { recursive: true });
+	const dir = path.join(ROOT, "sql_fn2");
+	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
-		"sql_fn2/001.sql",
+		path.join(dir, "001.sql"),
 		"-- INIT: t\nCREATE TABLE t (val TEXT) STRICT;\n" +
 			"-- PREP: getGreeting\nSELECT greet($name) as result;",
 	);
-	const sql = await SqlRite.open({ dir: "sql_fn2", functions: ["./db_fn/greet.js"] });
+	await using sql = await SqlRite.open({ dir, functions: [path.join(DB_FN_DIR, "greet.js")] });
 	const row = await sql.getGreeting.get({ name: "world" });
 	assert.strictEqual(row.result, "hello world");
-	await sql.close();
-	fs.rmSync("sql_fn2", { recursive: true, force: true });
 });
 
 test("custom functions (multiple + single string)", async () => {
-	fs.mkdirSync("sql_fn3", { recursive: true });
+	const dir3 = path.join(ROOT, "sql_fn3");
+	fs.mkdirSync(dir3, { recursive: true });
 	fs.writeFileSync(
-		"sql_fn3/001.sql",
+		path.join(dir3, "001.sql"),
 		"-- INIT: t\nCREATE TABLE t (id INTEGER) STRICT;\n" +
 			"-- PREP: testBoth\nSELECT double($x) as d, greet($name) as g;",
 	);
-	const sql = await SqlRiteSync.open({
-		dir: "sql_fn3",
-		functions: ["./db_fn/double.js", "./db_fn/greet.js"],
+	using sql = await SqlRiteSync.open({
+		dir: dir3,
+		functions: [path.join(DB_FN_DIR, "double.js"), path.join(DB_FN_DIR, "greet.js")],
 	});
 	const row = sql.testBoth.get({ x: 3, name: "test" });
 	assert.strictEqual(row.d, 6);
 	assert.strictEqual(row.g, "hello test");
-	sql.close();
-	fs.rmSync("sql_fn3", { recursive: true, force: true });
 
 	// Single string form
-	fs.mkdirSync("sql_fn4", { recursive: true });
-	fs.writeFileSync("sql_fn4/001.sql", "-- PREP: getD\nSELECT double($x) as result;");
-	const sql2 = await SqlRiteSync.open({ dir: "sql_fn4", functions: "./db_fn/double.js" });
+	const dir4 = path.join(ROOT, "sql_fn4");
+	fs.mkdirSync(dir4, { recursive: true });
+	fs.writeFileSync(path.join(dir4, "001.sql"), "-- PREP: getD\nSELECT double($x) as result;");
+	using sql2 = await SqlRiteSync.open({ dir: dir4, functions: path.join(DB_FN_DIR, "double.js") });
 	assert.strictEqual(sql2.getD.get({ x: 7 }).result, 14);
-	sql2.close();
-	fs.rmSync("sql_fn4", { recursive: true, force: true });
 });
 
 test("Multi-directory support", () => {
-	fs.mkdirSync("sql2", { recursive: true });
-	fs.writeFileSync("sql2/extra.sql", "-- PREP: extra\nSELECT 1 as val;");
-	const sql = new SqlRiteSync({ dir: ["sql", "sql2"] });
+	const dir2 = path.join(ROOT, "sql2");
+	fs.mkdirSync(dir2, { recursive: true });
+	fs.writeFileSync(path.join(dir2, "extra.sql"), "-- PREP: extra\nSELECT 1 as val;");
+	using sql = new SqlRiteSync({ dir: [SQL_DIR, dir2] });
 	const res = sql.extra.get();
 	assert.strictEqual(res.val, 1);
-	sql.close();
 });

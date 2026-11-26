@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import SqlRite, { SqlRiteSync } from "../../SqlRite.js";
@@ -8,13 +10,14 @@ import SqlRite, { SqlRiteSync } from "../../SqlRite.js";
 // -- TX-free BEGIN IMMEDIATE EXEC tag, an async facade (own Worker, own
 // connection) writes against it. This is the contention the busy_timeout
 // default exists for — a single-connection suite cannot exercise it.
-const DIR = "sql_busy";
-const DB = `${DIR}/contention.db`;
+let DIR = "";
+let DB = "";
 
 before(() => {
-	fs.mkdirSync(DIR, { recursive: true });
+	DIR = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-busy-"));
+	DB = path.join(DIR, "contention.db");
 	fs.writeFileSync(
-		`${DIR}/001.sql`,
+		path.join(DIR, "001.sql"),
 		"-- INIT: t\nCREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, v INTEGER) STRICT;\n" +
 			"-- EXEC: lock\nBEGIN IMMEDIATE;\n" +
 			"-- EXEC: unlock\nCOMMIT;\n" +

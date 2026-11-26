@@ -1,37 +1,39 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import SqlRite, { SqlRiteSync } from "../SqlRite.js";
 import SqlRiteCore from "../SqlRiteCore.js";
 
-const DIR = "sql_lifecycle";
-const DB = `${DIR}/lifecycle.db`;
-const BAD_FUNCTION = `${DIR}/bad-function.mjs`;
-const CRASH_DIR = `${DIR}_crash`;
-const CRASH_FUNCTION = `${CRASH_DIR}/crash.mjs`;
-const FAILURE_ROOT = "sql_lifecycle_failures";
+let ROOT = "";
+let DIR = "";
+let DB = "";
+let BAD_FUNCTION = "";
+let CRASH_DIR = "";
+let CRASH_FUNCTION = "";
 const SETUP_FAILURES = [
 	{
 		stage: "SQL loading",
-		dir: `${FAILURE_ROOT}/missing`,
+		subdir: "missing",
 		error: /ENOENT|no such file or directory/,
 	},
 	{
 		stage: "migration",
-		dir: `${FAILURE_ROOT}/migration`,
+		subdir: "migration",
 		sql: "-- MIGRATE: 1 broken\nCREATE TABLE duplicate (id); CREATE TABLE duplicate (id);",
 		error: /table duplicate already exists/,
 	},
 	{
 		stage: "INIT",
-		dir: `${FAILURE_ROOT}/init`,
+		subdir: "init",
 		sql: "-- INIT: broken\nINSERT INTO missing VALUES (1);",
 		error: /no such table: missing/,
 	},
 	{
 		stage: "statement preparation",
-		dir: `${FAILURE_ROOT}/prepare`,
+		subdir: "prepare",
 		sql: "-- PREP: broken\nTHIS IS NOT SQL;",
 		error: /syntax error/,
 	},
@@ -42,9 +44,16 @@ function assertClosed(db) {
 }
 
 before(() => {
+	ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-lifecycle-"));
+	DIR = path.join(ROOT, "sql");
+	DB = path.join(DIR, "lifecycle.db");
+	BAD_FUNCTION = path.join(DIR, "bad-function.mjs");
+	CRASH_DIR = path.join(ROOT, "crash");
+	CRASH_FUNCTION = path.join(CRASH_DIR, "crash.mjs");
+
 	fs.mkdirSync(DIR, { recursive: true });
 	fs.writeFileSync(
-		`${DIR}/001.sql`,
+		path.join(DIR, "001.sql"),
 		"-- INIT: t\nCREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, v INTEGER) STRICT;\n" +
 			"-- EXEC: setVal\nINSERT INTO t (v) VALUES ($v);\n" +
 			"-- PREP: count\nSELECT COUNT(*) AS n FROM t;\n" +
@@ -52,7 +61,7 @@ before(() => {
 	);
 	fs.writeFileSync(BAD_FUNCTION, "export default 42;\n");
 	fs.mkdirSync(CRASH_DIR, { recursive: true });
-	fs.writeFileSync(`${CRASH_DIR}/001.sql`, "-- PREP: crashNow\nSELECT crash();");
+	fs.writeFileSync(path.join(CRASH_DIR, "001.sql"), "-- PREP: crashNow\nSELECT crash();");
 	fs.writeFileSync(
 		CRASH_FUNCTION,
 		"export default () => {\n" +
@@ -60,17 +69,16 @@ before(() => {
 			"\tprocess.exit(1);\n" +
 			"};\n",
 	);
-	for (const { dir, sql } of SETUP_FAILURES) {
+	for (const { subdir, sql } of SETUP_FAILURES) {
 		if (sql === undefined) continue;
+		const dir = path.join(ROOT, "failures", subdir);
 		fs.mkdirSync(dir, { recursive: true });
-		fs.writeFileSync(`${dir}/001.sql`, sql);
+		fs.writeFileSync(path.join(dir, "001.sql"), sql);
 	}
 });
 
 after(() => {
-	fs.rmSync(DIR, { recursive: true, force: true });
-	fs.rmSync(CRASH_DIR, { recursive: true, force: true });
-	fs.rmSync(FAILURE_ROOT, { recursive: true, force: true });
+	fs.rmSync(ROOT, { recursive: true, force: true });
 });
 
 describe("lifecycle / disposal", () => {
@@ -106,12 +114,15 @@ describe("lifecycle / disposal", () => {
 		assertClosed(db);
 	});
 
-	for (const { stage, dir, error } of SETUP_FAILURES) {
+	for (const { stage, subdir, error } of SETUP_FAILURES) {
 		test(`sync open closes its handed-off database after ${stage} fails`, async (t) => {
 			const db = new DatabaseSync(":memory:");
 			t.mock.method(SqlRiteCore, "openDb", () => db);
 
-			await assert.rejects(() => SqlRiteSync.open({ dir }), error);
+			await assert.rejects(
+				() => SqlRiteSync.open({ dir: path.join(ROOT, "failures", subdir) }),
+				error,
+			);
 			assertClosed(db);
 		});
 	}

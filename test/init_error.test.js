@@ -1,19 +1,23 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import SqlRite from "../SqlRite.js";
 
 describe("SqlRite Initialization Error Handling", () => {
+	let dir = "";
+
 	before(() => {
-		fs.mkdirSync("sql_init_error", { recursive: true });
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-init-error-"));
 		fs.writeFileSync(
-			"sql_init_error/faulty.sql",
+			path.join(dir, "faulty.sql"),
 			"-- INIT: faulty\nINSERT INTO non_existent_table VALUES (1);",
 		);
 	});
 
 	after(() => {
-		fs.rmSync("sql_init_error", { recursive: true, force: true });
+		fs.rmSync(dir, { recursive: true, force: true });
 	});
 
 	test("should reject readyPromise on initialization error (via open)", async () => {
@@ -21,7 +25,7 @@ describe("SqlRite Initialization Error Handling", () => {
 			async () =>
 				await SqlRite.open({
 					path: ":memory:",
-					dir: "sql_init_error",
+					dir,
 				}),
 			/no such table: non_existent_table/,
 		);

@@ -1,18 +1,27 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import SqlRite, { SqlRiteSync } from "../../SqlRite.js";
 
-const DIR = "sql_synchronous";
-const SYNC_DB = "synchronous_full.db";
-const DEFAULT_DB = "synchronous_default.db";
-const ASYNC_DB = "synchronous_async_full.db";
-const ASYNC_DEFAULT_DB = "synchronous_async_default.db";
+let ROOT = "";
+let DIR = "";
+let SYNC_DB = "";
+let DEFAULT_DB = "";
+let ASYNC_DB = "";
+let ASYNC_DEFAULT_DB = "";
 
 before(() => {
+	ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-synchronous-"));
+	DIR = path.join(ROOT, "sql");
+	SYNC_DB = path.join(ROOT, "synchronous_full.db");
+	DEFAULT_DB = path.join(ROOT, "synchronous_default.db");
+	ASYNC_DB = path.join(ROOT, "synchronous_async_full.db");
+	ASYNC_DEFAULT_DB = path.join(ROOT, "synchronous_async_default.db");
 	fs.mkdirSync(DIR, { recursive: true });
 	fs.writeFileSync(
-		`${DIR}/001.sql`,
+		path.join(DIR, "001.sql"),
 		"-- MIGRATE: 1 base\nCREATE TABLE observed (v);\n" +
 			"INSERT INTO observed SELECT synchronous FROM pragma_synchronous;\n" +
 			"-- PREP: getSync\nPRAGMA synchronous;\n" +
@@ -21,10 +30,7 @@ before(() => {
 });
 
 after(() => {
-	fs.rmSync(DIR, { recursive: true, force: true });
-	for (const file of [SYNC_DB, DEFAULT_DB, ASYNC_DB, ASYNC_DEFAULT_DB]) {
-		for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(`${file}${suffix}`, { force: true });
-	}
+	fs.rmSync(ROOT, { recursive: true, force: true });
 });
 
 describe("synchronous option", () => {

@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const CODEGEN = path.resolve("scripts/codegen.js");
-const DIR = "sql_codegen";
+let DIR = "";
 
 before(() => {
+	DIR = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-codegen-"));
 	fs.mkdirSync(`${DIR}/gen/sql`, { recursive: true });
 	fs.mkdirSync(`${DIR}/gen/migrations`, { recursive: true });
 	fs.mkdirSync(`${DIR}/base`, { recursive: true });

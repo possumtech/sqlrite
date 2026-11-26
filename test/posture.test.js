@@ -1,53 +1,53 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import SqlRite, { SqlRiteSync } from "../SqlRite.js";
 import SqlRiteCore from "../SqlRiteCore.js";
 
-const DIR = "sql_posture";
+let ROOT = "";
+let DIR = "";
 
 before(() => {
+	ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-posture-"));
+	DIR = path.join(ROOT, "sql");
 	fs.mkdirSync(DIR, { recursive: true });
 	fs.writeFileSync(
-		`${DIR}/001.sql`,
+		path.join(DIR, "001.sql"),
 		"-- INIT: t\nCREATE TABLE t (name TEXT NOT NULL) STRICT;\n" +
 			"-- EXEC: rewriteSchema\nPRAGMA writable_schema = ON;\nUPDATE sqlite_schema SET sql = 'x' WHERE name = 't';",
 	);
 });
 
-after(() => fs.rmSync(DIR, { recursive: true, force: true }));
+after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
 
 describe("hardened connection posture", () => {
 	test("rejects double-quoted string literals (the real dml_strict)", () => {
 		// "oops" is not a column; with DQS off it must error at prepare time,
 		// not be silently reinterpreted as a string literal.
-		const badDir = "sql_dqs";
+		const badDir = path.join(ROOT, "dqs");
 		fs.mkdirSync(badDir, { recursive: true });
 		fs.writeFileSync(
-			`${badDir}/001.sql`,
+			path.join(badDir, "001.sql"),
 			'-- INIT: t\nCREATE TABLE t (name TEXT) STRICT;\n-- PREP: q\nSELECT * FROM t WHERE name = "oops";',
 		);
-		try {
-			assert.throws(() => new SqlRiteSync({ dir: badDir }), /no such column: "oops"/);
-		} finally {
-			fs.rmSync(badDir, { recursive: true, force: true });
-		}
+		assert.throws(() => new SqlRiteSync({ dir: badDir }), /no such column: "oops"/);
 	});
 
 	test("DQS can be re-enabled via passthrough option", () => {
-		const dqsDir = "sql_dqs_on";
+		const dqsDir = path.join(ROOT, "dqs_on");
 		fs.mkdirSync(dqsDir, { recursive: true });
 		fs.writeFileSync(
-			`${dqsDir}/001.sql`,
+			path.join(dqsDir, "001.sql"),
 			'-- INIT: t\nCREATE TABLE t (name TEXT) STRICT;\n-- PREP: q\nSELECT * FROM t WHERE name = "oops";',
 		);
+		const sql = new SqlRiteSync({ dir: dqsDir, enableDoubleQuotedStringLiterals: true });
 		try {
-			const sql = new SqlRiteSync({ dir: dqsDir, enableDoubleQuotedStringLiterals: true });
 			assert.deepStrictEqual(sql.q.all(), []);
-			sql.close();
 		} finally {
-			fs.rmSync(dqsDir, { recursive: true, force: true });
+			sql.close();
 		}
 	});
 
@@ -71,11 +71,11 @@ describe("hardened connection posture", () => {
 	});
 
 	test("readOnly opens a rollback-mode file DB without attempting WAL writes (sync & async)", async () => {
-		const roDir = "sql_readonly_rollback";
-		const roDb = `${roDir}/rollback.db`;
+		const roDir = path.join(ROOT, "readonly_rollback");
+		const roDb = path.join(roDir, "rollback.db");
 		fs.mkdirSync(roDir, { recursive: true });
 		fs.writeFileSync(
-			`${roDir}/001.sql`,
+			path.join(roDir, "001.sql"),
 			"-- PREP: readItem\nSELECT v FROM items WHERE id = $id;\n-- PREP: mode\nPRAGMA journal_mode;",
 		);
 		const seed = new DatabaseSync(roDb);
@@ -84,17 +84,13 @@ describe("hardened connection posture", () => {
 		);
 		seed.close();
 
-		try {
-			using syncSql = new SqlRiteSync({ path: roDb, dir: roDir, readOnly: true });
-			assert.strictEqual(syncSql.readItem.get({ id: 1 }).v, "ok");
-			assert.strictEqual(syncSql.mode.get().journal_mode, "delete");
+		using syncSql = new SqlRiteSync({ path: roDb, dir: roDir, readOnly: true });
+		assert.strictEqual(syncSql.readItem.get({ id: 1 }).v, "ok");
+		assert.strictEqual(syncSql.mode.get().journal_mode, "delete");
 
-			await using asyncSql = await SqlRite.open({ path: roDb, dir: roDir, readOnly: true });
-			assert.strictEqual((await asyncSql.readItem.get({ id: 1 })).v, "ok");
-			assert.strictEqual((await asyncSql.mode.get()).journal_mode, "delete");
-		} finally {
-			fs.rmSync(roDir, { recursive: true, force: true });
-		}
+		await using asyncSql = await SqlRite.open({ path: roDb, dir: roDir, readOnly: true });
+		assert.strictEqual((await asyncSql.readItem.get({ id: 1 })).v, "ok");
+		assert.strictEqual((await asyncSql.mode.get()).journal_mode, "delete");
 	});
 });
 

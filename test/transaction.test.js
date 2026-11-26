@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import SqlRite, { SqlRiteSync } from "../SqlRite.js";
 
-const DIR = "sql_tx";
+let DIR = "";
 
 before(() => {
-	fs.mkdirSync(DIR, { recursive: true });
+	DIR = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-tx-"));
 	fs.writeFileSync(
-		`${DIR}/001.sql`,
+		path.join(DIR, "001.sql"),
 		"-- INIT: t\nCREATE TABLE acct (id INTEGER PRIMARY KEY, bal INTEGER NOT NULL CHECK (bal >= 0)) STRICT;\n" +
 			"-- INIT: seed\nINSERT INTO acct (id, bal) VALUES (1, 100), (2, 0);\n" +
 			"-- INIT: log\nCREATE TABLE log (id INTEGER PRIMARY KEY, msg TEXT) STRICT;\n" +

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import SqlRiteCore from "./SqlRiteCore.js";
 
-const DIR = "sql_core";
+let DIR = "";
 
 before(() => {
+	DIR = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-core-"));
 	fs.mkdirSync(`${DIR}/sub`, { recursive: true });
 	fs.writeFileSync(`${DIR}/001-first.sql`, "-- PREP: first\nSELECT 1;");
 	fs.writeFileSync(`${DIR}/002-second.sql`, "-- PREP: second\nSELECT 2;");
@@ -245,12 +247,12 @@ describe("SqlRiteCore.template", () => {
 
 describe("SqlRiteCore.registerFunctions", () => {
 	test("throws when a module's default export is not a function", async () => {
-		const file = "core_badfn.mjs";
+		const file = path.join(DIR, "core_badfn.mjs");
 		fs.writeFileSync(file, "export default 42;\n");
 		const db = new DatabaseSync(":memory:");
 		try {
 			await assert.rejects(
-				() => SqlRiteCore.registerFunctions(db, `./${file}`),
+				() => SqlRiteCore.registerFunctions(db, path.relative(process.cwd(), file)),
 				/must have a default export that is a function/,
 			);
 		} finally {
@@ -260,8 +262,8 @@ describe("SqlRiteCore.registerFunctions", () => {
 	});
 
 	test("loads a function module whose path contains URL-significant characters (#)", async () => {
-		const dir = `${DIR}_fn#hash`;
-		const file = `${dir}/addOne.mjs`;
+		const dir = path.join(DIR, "fn#hash");
+		const file = path.join(dir, "addOne.mjs");
 		fs.mkdirSync(dir, { recursive: true });
 		fs.writeFileSync(file, "export default (x) => x + 1;\n");
 		const db = new DatabaseSync(":memory:");

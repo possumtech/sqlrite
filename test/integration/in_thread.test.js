@@ -1,19 +1,23 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import { threadId } from "node:worker_threads";
 import SqlRite from "../../SqlRite.js";
 import SqlRiteCore from "../../SqlRiteCore.js";
 
-const DIR = "sql_in_thread";
-const DB = `${DIR}/in_thread.db`;
-const FN = `${DIR}/threadId.mjs`;
+let DIR = "";
+let DB = "";
+let FN = "";
 
 before(() => {
-	fs.mkdirSync(DIR, { recursive: true });
+	DIR = fs.mkdtempSync(path.join(os.tmpdir(), "sqlrite-in-thread-"));
+	DB = path.join(DIR, "in_thread.db");
+	FN = path.join(DIR, "threadId.mjs");
 	fs.writeFileSync(
-		`${DIR}/001.sql`,
+		path.join(DIR, "001.sql"),
 		"-- MIGRATE: 1 base\n" +
 			"CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL, meta TEXT) STRICT;\n" +
 			"CREATE TABLE children (id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id)) STRICT;\n" +
