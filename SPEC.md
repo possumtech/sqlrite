@@ -103,7 +103,12 @@ three modes:
   Verified on Node 26.3.1.
 - `.run()` returns `{ changes, lastInsertRowid }`, as do `-- EXEC` and `-- TX`.
   Both fields are `number` by default, `BigInt` with the [`bigint`](#bigint-flag)
-  flag; without it, a `lastInsertRowid` past `2^53` throws rather than rounding.
+  flag (or connection-wide `readBigInts: true`); without it, an insert producing
+  a `lastInsertRowid` outside the JS safe-integer range (`±(2^53 − 1)`) throws
+  rather than rounding. A subsequent unflagged write that leaves SQLite's
+  connection-scoped `last_insert_rowid()` unchanged (such as `UPDATE`, `DELETE`,
+  or a `WITHOUT ROWID` insert) returns `lastInsertRowid: 0` instead of failing
+  on a stale 64-bit rowid left behind by an earlier `bigint` insert.
 
 ### -- EXEC (trusted SQL)
 

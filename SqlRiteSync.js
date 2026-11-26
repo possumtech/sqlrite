@@ -4,9 +4,7 @@ export default class SqlRiteSync {
 	/** @type {import("node:sqlite").DatabaseSync} */
 	#db;
 	/** @type {import("node:sqlite").StatementSync} */
-	#metaNum;
-	/** @type {import("node:sqlite").StatementSync} */
-	#metaBig;
+	#meta;
 
 	/**
 	 * @param {import("node:sqlite").DatabaseSync} db
@@ -33,8 +31,7 @@ export default class SqlRiteSync {
 		this.#db = db ?? SqlRiteCore.openDb(merged);
 		try {
 			if (!db) SqlRiteCore.initDb(this.#db, merged);
-			this.#metaNum = SqlRiteCore.prepareMeta(this.#db, false);
-			this.#metaBig = SqlRiteCore.prepareMeta(this.#db, true);
+			this.#meta = SqlRiteCore.prepareMeta(this.#db);
 			this.#setupChunks(merged);
 		} catch (error) {
 			SqlRiteSync.#closeAfterFailure(this.#db, error);
@@ -59,6 +56,7 @@ export default class SqlRiteSync {
 
 	#setupChunks(merged) {
 		const chunks = SqlRiteCore.loadChunks(merged);
+		const readBigInts = Boolean(merged.readBigInts);
 
 		SqlRiteCore.applyMigrations(this.#db, chunks.MIGRATE);
 
@@ -67,41 +65,39 @@ export default class SqlRiteSync {
 		}
 
 		for (const exec of chunks.EXEC) {
-			const meta = exec.bigint ? this.#metaBig : this.#metaNum;
-			this[exec.name] = (params) => {
-				this.#db.exec(SqlRiteCore.template(exec.sql, params, `EXEC ${exec.name}`));
-				return SqlRiteCore.result(meta);
-			};
+			const bigint = Boolean(exec.bigint || readBigInts);
+			this[exec.name] = (params) =>
+				SqlRiteCore.execMeta(this.#meta, bigint, () => {
+					this.#db.exec(SqlRiteCore.template(exec.sql, params, `EXEC ${exec.name}`));
+				});
 		}
 
 		for (const tx of chunks.TX) {
-			const meta = tx.bigint ? this.#metaBig : this.#metaNum;
-			this[tx.name] = (params) => {
-				const sql = SqlRiteCore.template(tx.sql, params, `TX ${tx.name}`);
-				this.#db.exec("BEGIN IMMEDIATE");
-				try {
-					this.#db.exec(sql);
-					this.#db.exec("COMMIT");
-				} catch (error) {
-					if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
-					throw error;
-				}
-				return SqlRiteCore.result(meta);
-			};
+			const bigint = Boolean(tx.bigint || readBigInts);
+			this[tx.name] = (params) =>
+				SqlRiteCore.execMeta(this.#meta, bigint, () => {
+					const sql = SqlRiteCore.template(tx.sql, params, `TX ${tx.name}`);
+					this.#db.exec("BEGIN IMMEDIATE");
+					try {
+						this.#db.exec(sql);
+						this.#db.exec("COMMIT");
+					} catch (error) {
+						if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
+						throw error;
+					}
+				});
 		}
 
 		for (const prep of chunks.PREP) {
 			const stmt = this.#db.prepare(prep.sql);
 			if (prep.bigint) stmt.setReadBigInts(true);
-			const meta = prep.bigint ? this.#metaBig : this.#metaNum;
+			const bigint = Boolean(prep.bigint || readBigInts);
 
 			this[prep.name] = {
 				all: (params = {}) => stmt.all(SqlRiteCore.jsonify(params)),
 				get: (params = {}) => stmt.get(SqlRiteCore.jsonify(params)),
-				run: (params = {}) => {
-					stmt.run(SqlRiteCore.jsonify(params));
-					return SqlRiteCore.result(meta);
-				},
+				run: (params = {}) =>
+					SqlRiteCore.runPrepared(stmt, SqlRiteCore.jsonify(params), this.#meta, bigint),
 			};
 		}
 	}

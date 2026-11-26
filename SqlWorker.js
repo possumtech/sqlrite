@@ -12,9 +12,11 @@ await SqlRiteCore.registerFunctions(db, options.functions);
 
 const stmts = new Map();
 const prepDefs = new Map();
+const prepBigints = new Map();
 const execs = new Map();
 const txs = new Map();
-const metas = new Map(); // name -> meta read (bigint or number) per the chunk's flag
+/** @type {import("node:sqlite").StatementSync | undefined} */
+let meta;
 
 if (readOnly) {
 	// Readers receive parsed PREP chunks from the writer (no redundant disk scan)
@@ -25,8 +27,8 @@ if (readOnly) {
 	}
 	port.postMessage({ type: "READY" });
 } else {
-	const metaNum = SqlRiteCore.prepareMeta(db, false);
-	const metaBig = SqlRiteCore.prepareMeta(db, true);
+	const readBigInts = Boolean(options.readBigInts);
+	meta = SqlRiteCore.prepareMeta(db);
 	const chunks = SqlRiteCore.loadChunks(options);
 
 	SqlRiteCore.applyMigrations(db, chunks.MIGRATE);
@@ -36,20 +38,18 @@ if (readOnly) {
 	}
 
 	for (const exec of chunks.EXEC) {
-		execs.set(exec.name, exec.sql);
-		metas.set(exec.name, exec.bigint ? metaBig : metaNum);
+		execs.set(exec.name, { sql: exec.sql, bigint: Boolean(exec.bigint || readBigInts) });
 	}
 
 	for (const tx of chunks.TX) {
-		txs.set(tx.name, tx.sql);
-		metas.set(tx.name, tx.bigint ? metaBig : metaNum);
+		txs.set(tx.name, { sql: tx.sql, bigint: Boolean(tx.bigint || readBigInts) });
 	}
 
 	for (const prep of chunks.PREP) {
 		const stmt = db.prepare(prep.sql);
 		if (prep.bigint) stmt.setReadBigInts(true);
 		stmts.set(prep.name, stmt);
-		metas.set(prep.name, prep.bigint ? metaBig : metaNum);
+		prepBigints.set(prep.name, Boolean(prep.bigint || readBigInts));
 	}
 
 	port.postMessage({
@@ -80,26 +80,42 @@ port.on("message", (msg) => {
 	try {
 		let result;
 		if (type === "EXEC") {
-			db.exec(SqlRiteCore.template(execs.get(name), params, `EXEC ${name}`));
-			result = SqlRiteCore.result(metas.get(name));
+			const exec = execs.get(name);
+			result = SqlRiteCore.execMeta(
+				/** @type {import("node:sqlite").StatementSync} */ (meta),
+				exec.bigint,
+				() => {
+					db.exec(SqlRiteCore.template(exec.sql, params, `EXEC ${name}`));
+				},
+			);
 		} else if (type === "TX") {
-			const sql = SqlRiteCore.template(txs.get(name), params, `TX ${name}`);
-			db.exec("BEGIN IMMEDIATE");
-			try {
-				db.exec(sql);
-				db.exec("COMMIT");
-			} catch (error) {
-				if (db.isTransaction) db.exec("ROLLBACK");
-				throw error;
-			}
-			result = SqlRiteCore.result(metas.get(name));
+			const tx = txs.get(name);
+			result = SqlRiteCore.execMeta(
+				/** @type {import("node:sqlite").StatementSync} */ (meta),
+				tx.bigint,
+				() => {
+					const sql = SqlRiteCore.template(tx.sql, params, `TX ${name}`);
+					db.exec("BEGIN IMMEDIATE");
+					try {
+						db.exec(sql);
+						db.exec("COMMIT");
+					} catch (error) {
+						if (db.isTransaction) db.exec("ROLLBACK");
+						throw error;
+					}
+				},
+			);
 		} else if (type === "PREP_ALL") {
 			result = getStmt(name).all(SqlRiteCore.jsonify(params));
 		} else if (type === "PREP_GET") {
 			result = getStmt(name).get(SqlRiteCore.jsonify(params));
 		} else if (type === "PREP_RUN") {
-			stmts.get(name).run(SqlRiteCore.jsonify(params));
-			result = SqlRiteCore.result(metas.get(name));
+			result = SqlRiteCore.runPrepared(
+				stmts.get(name),
+				SqlRiteCore.jsonify(params),
+				/** @type {import("node:sqlite").StatementSync} */ (meta),
+				prepBigints.get(name),
+			);
 		} else if (type === "CLOSE") {
 			db.close();
 			port.postMessage({ id, result: null });

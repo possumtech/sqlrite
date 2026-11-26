@@ -39,8 +39,11 @@ export default class SqlRiteCore {
 	// for MIGRATE a cosmetic label). MIGRATE names are versions: digits only.
 	static #CHUNK_REGEX = /^--\s*(INIT|EXEC|TX|PREP|MIGRATE):\s*(\w+)(.*)$/gim;
 
-	// Connection-scoped write metadata. Read via setReadBigInts so a rowid past 2^53 is lossless.
+	// Connection-scoped write metadata. Always read as BigInt so stale >2^53 rowids
+	// never throw inside SQLite before SqlRite validates whether the current write produced them.
 	static #META_SQL = "SELECT last_insert_rowid() AS lastInsertRowid, changes() AS changes";
+	static #MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+	static #MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 
 	// Names that can never become methods on either facade.
 	static #RESERVED = new Set(["constructor", "close", "open", "ready"]);
@@ -489,23 +492,79 @@ export default class SqlRiteCore {
 	}
 
 	/**
+	 * Prepare the connection-scoped write-metadata query with BigInt reads enabled.
 	 * @param {import("node:sqlite").DatabaseSync} db
-	 * @param {boolean} bigint Read the metadata integers as BigInt (lossless past 2^53).
 	 * @returns {import("node:sqlite").StatementSync}
 	 */
-	static prepareMeta(db, bigint) {
+	static prepareMeta(db) {
 		const stmt = db.prepare(SqlRiteCore.#META_SQL);
-		if (bigint) stmt.setReadBigInts(true);
+		stmt.setReadBigInts(true);
 		return stmt;
 	}
 
 	/**
+	 * Convert BigInt write metadata to JS numbers, failing hard if *this* write
+	 * produced a rowid outside the safe integer range while returning 0 when a
+	 * stale connection-scoped 64-bit rowid was left unchanged by UPDATE/DELETE.
+	 * @param {{ changes: bigint, lastInsertRowid: bigint }} raw
+	 * @param {bigint} prevRowid
+	 * @returns {{ changes: number, lastInsertRowid: number }}
+	 */
+	static formatWriteResult(raw, prevRowid) {
+		const rowid = raw.lastInsertRowid;
+		const safeRowid =
+			rowid <= SqlRiteCore.#MAX_SAFE_BIGINT && rowid >= SqlRiteCore.#MIN_SAFE_BIGINT;
+		if (!safeRowid && rowid !== prevRowid) {
+			throw new RangeError(`Value is too large to be represented as a JavaScript number: ${rowid}`);
+		}
+		return {
+			changes: Number(raw.changes),
+			lastInsertRowid: safeRowid ? Number(rowid) : 0,
+		};
+	}
+
+	/**
+	 * Run a prepared statement and return write metadata without letting a stale
+	 * connection-scoped 64-bit last_insert_rowid() fail an unflagged UPDATE/DELETE.
+	 * @param {import("node:sqlite").StatementSync} stmt
+	 * @param {Record<string, any>} bound
 	 * @param {import("node:sqlite").StatementSync} metaStmt
+	 * @param {boolean} bigint
 	 * @returns {SqlRiteResult}
 	 */
-	static result(metaStmt) {
-		const { changes, lastInsertRowid } = /** @type {any} */ (metaStmt.get());
-		return { changes, lastInsertRowid };
+	static runPrepared(stmt, bound, metaStmt, bigint) {
+		if (bigint) {
+			const { changes, lastInsertRowid } = /** @type {any} */ (stmt.run(bound));
+			return { changes, lastInsertRowid };
+		}
+		const prevRowid = /** @type {any} */ (metaStmt.get()).lastInsertRowid;
+		stmt.setReadBigInts(true);
+		/** @type {{ changes: bigint, lastInsertRowid: bigint }} */
+		let raw;
+		try {
+			raw = /** @type {any} */ (stmt.run(bound));
+		} finally {
+			stmt.setReadBigInts(false);
+		}
+		return SqlRiteCore.formatWriteResult(raw, prevRowid);
+	}
+
+	/**
+	 * Execute a write callback (-- EXEC / -- TX) and return its write metadata.
+	 * @param {import("node:sqlite").StatementSync} metaStmt
+	 * @param {boolean} bigint
+	 * @param {() => void} fn
+	 * @returns {SqlRiteResult}
+	 */
+	static execMeta(metaStmt, bigint, fn) {
+		if (bigint) {
+			fn();
+			const { changes, lastInsertRowid } = /** @type {any} */ (metaStmt.get());
+			return { changes, lastInsertRowid };
+		}
+		const prevRowid = /** @type {any} */ (metaStmt.get()).lastInsertRowid;
+		fn();
+		return SqlRiteCore.formatWriteResult(/** @type {any} */ (metaStmt.get()), prevRowid);
 	}
 
 	static jsonify(params) {

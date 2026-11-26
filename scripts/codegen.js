@@ -39,11 +39,22 @@ export default class SqlRiteCore {
 	static getFiles(dir: string): string[];
 	static parseSql(files: string[]): Chunks;
 	static template(sql: string, params?: Record<string, unknown>, context?: string): string;
-	static prepareMeta(db: DatabaseSync, bigint: boolean): StatementSync;
-	static result(metaStmt: StatementSync): {
-		changes: number | bigint;
-		lastInsertRowid: number | bigint;
-	};
+	static prepareMeta(db: DatabaseSync): StatementSync;
+	static formatWriteResult(
+		raw: { changes: bigint; lastInsertRowid: bigint },
+		prevRowid: bigint,
+	): { changes: number; lastInsertRowid: number };
+	static runPrepared(
+		stmt: StatementSync,
+		bound: Record<string, unknown>,
+		metaStmt: StatementSync,
+		bigint: boolean,
+	): { changes: number | bigint; lastInsertRowid: number | bigint };
+	static execMeta(
+		metaStmt: StatementSync,
+		bigint: boolean,
+		fn: () => void,
+	): { changes: number | bigint; lastInsertRowid: number | bigint };
 	static jsonify(params?: Record<string, unknown> | null): Record<string, unknown>;
 }
 `;
