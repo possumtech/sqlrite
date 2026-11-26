@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
  * @property {number} [mmapSize] mmap_size: bytes of memory-mapped I/O; 0 disables. Inert on :memory:.
  * @property {number} [maxPageCount] max_page_count: hard db-size ceiling in pages.
  * @property {"OFF"|"NORMAL"|"FULL"|"EXTRA"} [synchronous] WAL synchronization policy (default NORMAL). OFF can corrupt after an OS crash or power loss; EXTRA equals FULL in WAL.
+ * @property {boolean} [readOnly] Open the database in read-only mode (passthrough to DatabaseSync; skips WAL journal_mode PRAGMA).
  */
 
 /**
@@ -155,11 +156,13 @@ export default class SqlRiteCore {
 	 * @param {SqlRiteOptions} [options]
 	 */
 	static initDb(db, options = {}) {
-		SqlRiteCore.#execWithBusyRetry(
-			db,
-			"PRAGMA journal_mode = WAL;",
-			options.timeout ?? SqlRiteCore.#DEFAULT_TIMEOUT,
-		);
+		if (!options.readOnly) {
+			SqlRiteCore.#execWithBusyRetry(
+				db,
+				"PRAGMA journal_mode = WAL;",
+				options.timeout ?? SqlRiteCore.#DEFAULT_TIMEOUT,
+			);
+		}
 		// Applied before migrations and INIT blocks so the earliest writes on a
 		// connection can honor the selected synchronization policy; the default stays NORMAL,
 		// SQLite's recommended WAL posture.

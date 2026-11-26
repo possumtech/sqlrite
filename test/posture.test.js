@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
-import { SqlRiteSync } from "../SqlRite.js";
+import SqlRite, { SqlRiteSync } from "../SqlRite.js";
 import SqlRiteCore from "../SqlRiteCore.js";
 
 const DIR = "sql_posture";
@@ -67,6 +68,33 @@ describe("hardened connection posture", () => {
 			() => new SqlRiteSync({ dir: DIR, defensive: "yes" }),
 			/options\.defensive.*must be a boolean/,
 		);
+	});
+
+	test("readOnly opens a rollback-mode file DB without attempting WAL writes (sync & async)", async () => {
+		const roDir = "sql_readonly_rollback";
+		const roDb = `${roDir}/rollback.db`;
+		fs.mkdirSync(roDir, { recursive: true });
+		fs.writeFileSync(
+			`${roDir}/001.sql`,
+			"-- PREP: readItem\nSELECT v FROM items WHERE id = $id;\n-- PREP: mode\nPRAGMA journal_mode;",
+		);
+		const seed = new DatabaseSync(roDb);
+		seed.exec(
+			"CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT) STRICT; INSERT INTO items VALUES (1, 'ok');",
+		);
+		seed.close();
+
+		try {
+			using syncSql = new SqlRiteSync({ path: roDb, dir: roDir, readOnly: true });
+			assert.strictEqual(syncSql.readItem.get({ id: 1 }).v, "ok");
+			assert.strictEqual(syncSql.mode.get().journal_mode, "delete");
+
+			await using asyncSql = await SqlRite.open({ path: roDb, dir: roDir, readOnly: true });
+			assert.strictEqual((await asyncSql.readItem.get({ id: 1 })).v, "ok");
+			assert.strictEqual((await asyncSql.mode.get()).journal_mode, "delete");
+		} finally {
+			fs.rmSync(roDir, { recursive: true, force: true });
+		}
 	});
 });
 

@@ -231,10 +231,11 @@ throw at construction.
 
 ### Connection posture
 
-SqlRite applies `journal_mode = WAL` via `PRAGMA` on every connection. It also
-applies `synchronous` — `NORMAL` by default, selectable via the tuning knob
-below — before migrations and `-- INIT` blocks, so the earliest writes use the
-selected synchronization policy.
+SqlRite applies `journal_mode = WAL` via `PRAGMA` on every writable connection
+(skipped when `readOnly: true` so read-only connections can open non-WAL files
+without write access). It also applies `synchronous` — `NORMAL` by default,
+selectable via the tuning knob below — before migrations and `-- INIT` blocks,
+so the earliest writes use the selected synchronization policy.
 
 It also sets these `DatabaseSync` options, each overridable by passing the same
 key in your own options:

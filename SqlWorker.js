@@ -4,9 +4,10 @@ import SqlRiteCore from "./SqlRiteCore.js";
 const port = /** @type {import("node:worker_threads").MessagePort} */ (parentPort);
 
 const { options, readOnly = false } = workerData;
-const db = SqlRiteCore.openDb(readOnly ? { ...options, readOnly: true } : options);
+const effectiveOptions = readOnly ? { ...options, readOnly: true } : options;
+const db = SqlRiteCore.openDb(effectiveOptions);
 
-SqlRiteCore.initDb(db, options);
+SqlRiteCore.initDb(db, effectiveOptions);
 await SqlRiteCore.registerFunctions(db, options.functions);
 
 const stmts = new Map();
