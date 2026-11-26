@@ -68,7 +68,7 @@ port.on("message", (msg) => {
 				db.exec(sql);
 				db.exec("COMMIT");
 			} catch (error) {
-				db.exec("ROLLBACK");
+				if (db.isTransaction) db.exec("ROLLBACK");
 				throw error;
 			}
 			result = SqlRiteCore.result(metas.get(name));

@@ -32,6 +32,23 @@ describe("SqlRiteCore.getFiles", () => {
 			"Should find file in subdirectory",
 		);
 	});
+
+	test("breaks equal-basename ties deterministically by full path", () => {
+		fs.mkdirSync(`${DIR}/a`, { recursive: true });
+		fs.mkdirSync(`${DIR}/b`, { recursive: true });
+		fs.writeFileSync(`${DIR}/b/050-same.sql`, "-- PREP: b\nSELECT 2;");
+		fs.writeFileSync(`${DIR}/a/050-same.sql`, "-- PREP: a\nSELECT 1;");
+		try {
+			const same = SqlRiteCore.getFiles(DIR).filter((f) => path.basename(f) === "050-same.sql");
+			assert.deepStrictEqual(same, [
+				path.join(DIR, "a", "050-same.sql"),
+				path.join(DIR, "b", "050-same.sql"),
+			]);
+		} finally {
+			fs.rmSync(`${DIR}/a`, { recursive: true, force: true });
+			fs.rmSync(`${DIR}/b`, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("SqlRiteCore.parseSql", () => {
@@ -87,9 +104,22 @@ describe("SqlRiteCore.parseSql", () => {
 		}
 	});
 
+	test("throws on a MIGRATE version exceeding SQLite 32-bit user_version max", () => {
+		const file = `${DIR}/migrate_overflow.sql`;
+		fs.writeFileSync(file, "-- MIGRATE: 2147483648\nSELECT 1;");
+		try {
+			assert.throws(() => SqlRiteCore.parseSql([file]), /exceeds SQLite 32-bit user_version max/);
+		} finally {
+			fs.rmSync(file, { force: true });
+		}
+	});
+
 	test("warns on duplicate names and lets the later chunk override", () => {
 		const file = `${DIR}/dup.sql`;
-		fs.writeFileSync(file, "-- PREP: dup\nSELECT 1;\n-- PREP: dup\nSELECT 2;");
+		fs.writeFileSync(
+			file,
+			"-- PREP: dup\nSELECT 1;\n-- PREP: dup\nSELECT 2;\n-- PREP: cross\nSELECT 3;\n-- EXEC: cross\nSELECT 4;",
+		);
 		const warnings = [];
 		const orig = console.warn;
 		console.warn = (...a) => warnings.push(a.join(" "));
@@ -101,8 +131,16 @@ describe("SqlRiteCore.parseSql", () => {
 			fs.rmSync(file, { force: true });
 		}
 		assert.match(warnings.join("\n"), /duplicate name "dup"/);
+		assert.match(warnings.join("\n"), /duplicate name "cross"/);
 		const dup = chunks.PREP.filter((c) => c.name === "dup");
-		assert.strictEqual(dup.at(-1).sql, "SELECT 2;");
+		assert.strictEqual(dup.length, 1);
+		assert.strictEqual(dup[0].sql, "SELECT 2;");
+		assert.strictEqual(
+			chunks.PREP.some((c) => c.name === "cross"),
+			false,
+			"shadowed PREP must be removed when overwritten by EXEC",
+		);
+		assert.strictEqual(chunks.EXEC.find((c) => c.name === "cross")?.sql, "SELECT 4;");
 	});
 });
 
@@ -122,6 +160,13 @@ describe("SqlRiteCore.template", () => {
 		assert.throws(
 			() => SqlRiteCore.template("$known $missing", { known: 1 }),
 			/unbound parameter \$missing/,
+		);
+	});
+
+	test("ignores inherited Object.prototype keys when checking params", () => {
+		assert.throws(
+			() => SqlRiteCore.template("SELECT $toString", {}),
+			/unbound parameter \$toString/,
 		);
 	});
 
@@ -189,13 +234,27 @@ describe("SqlRiteCore.registerFunctions", () => {
 		}
 	});
 
+	test("loads a function module whose path contains URL-significant characters (#)", async () => {
+		const dir = `${DIR}_fn#hash`;
+		const file = `${dir}/addOne.mjs`;
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(file, "export default (x) => x + 1;\n");
+		const db = new DatabaseSync(":memory:");
+		try {
+			await SqlRiteCore.registerFunctions(db, file);
+			assert.strictEqual(db.prepare("SELECT addOne(4) AS v").get().v, 5);
+		} finally {
+			db.close();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("is a no-op when functions option is absent", async () => {
 		const db = new DatabaseSync(":memory:");
 		await SqlRiteCore.registerFunctions(db, undefined); // must not throw
 		db.close();
 	});
 });
-
 describe("SqlRiteCore.jsonify", () => {
 	test("handles objects and arrays", () => {
 		const input = { arr: [1, 2], obj: { a: 1 }, str: "val", nil: null };

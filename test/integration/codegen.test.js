@@ -77,4 +77,17 @@ describe("codegen CLI", () => {
 		assert.match(dts, /findUser: SqlRiteBigIntPreparedStatements;/);
 		assert.match(dts, /currentVersion: SqlRitePreparedStatements;/);
 	});
+
+	test("overwritten duplicate tag names emit only the winning declaration", async () => {
+		const dupRoot = `${DIR}/dup`;
+		fs.mkdirSync(`${dupRoot}/sql`, { recursive: true });
+		fs.writeFileSync(
+			`${dupRoot}/sql/001.sql`,
+			"-- PREP: over\nSELECT 1;\n-- EXEC: over\nSELECT 2;",
+		);
+		await run(process.execPath, [CODEGEN], { cwd: dupRoot });
+		const dts = fs.readFileSync(`${dupRoot}/SqlRite.d.ts`, "utf8");
+		assert.doesNotMatch(dts, /over: SqlRite/);
+		assert.strictEqual((dts.match(/\bover\(/g) ?? []).length, 2);
+	});
 });

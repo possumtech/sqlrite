@@ -83,7 +83,7 @@ export default class SqlRiteSync {
 					this.#db.exec(sql);
 					this.#db.exec("COMMIT");
 				} catch (error) {
-					this.#db.exec("ROLLBACK");
+					if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
 					throw error;
 				}
 				return SqlRiteCore.result(meta);

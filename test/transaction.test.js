@@ -12,9 +12,11 @@ before(() => {
 		"-- INIT: t\nCREATE TABLE acct (id INTEGER PRIMARY KEY, bal INTEGER NOT NULL CHECK (bal >= 0)) STRICT;\n" +
 			"-- INIT: seed\nINSERT INTO acct (id, bal) VALUES (1, 100), (2, 0);\n" +
 			"-- INIT: log\nCREATE TABLE log (id INTEGER PRIMARY KEY, msg TEXT) STRICT;\n" +
+			"-- INIT: uniq\nCREATE TABLE uniq (id INTEGER PRIMARY KEY ON CONFLICT ROLLBACK) STRICT;\nINSERT INTO uniq (id) VALUES (1);\n" +
 			"-- TX: transfer\nUPDATE acct SET bal = bal - $amt WHERE id = $from;\nUPDATE acct SET bal = bal + $amt WHERE id = $to;\n" +
 			"-- TX: logTwice\nINSERT INTO log (msg) VALUES ($a);\nINSERT INTO log (msg) VALUES ($b);\n" +
 			"-- TX: logTwiceBig bigint\nINSERT INTO log (msg) VALUES ($a);\nINSERT INTO log (msg) VALUES ($b);\n" +
+			"-- TX: dupUniq\nINSERT INTO uniq (id) VALUES (1);\n" +
 			"-- PREP: bal\nSELECT bal FROM acct WHERE id = $id;",
 	);
 });
@@ -41,6 +43,11 @@ describe("-- TX: (sync)", () => {
 		sql.close();
 	});
 
+	test("preserves original error when SQLite auto-aborts the transaction", () => {
+		const sql = new SqlRiteSync({ dir: DIR });
+		assert.throws(() => sql.dupUniq(), /UNIQUE constraint failed/);
+		sql.close();
+	});
 	test("unflagged TX returns number metadata", () => {
 		const sql = new SqlRiteSync({ dir: DIR });
 		const { changes, lastInsertRowid } = sql.logTwice({ a: "one", b: "two" });
@@ -79,6 +86,12 @@ describe("-- TX: (async)", () => {
 			/CHECK constraint failed/,
 		);
 		assert.strictEqual((await sql.bal.get({ id: 1 })).bal, 100);
+		await sql.close();
+	});
+
+	test("preserves original error when SQLite auto-aborts the transaction", async () => {
+		const sql = await SqlRite.open({ dir: DIR });
+		await assert.rejects(() => sql.dupUniq(), /UNIQUE constraint failed/);
 		await sql.close();
 	});
 });

@@ -19,6 +19,7 @@ export interface Chunk {
 	name: string;
 	sql: string;
 	bigint?: boolean;
+	version?: number;
 }
 
 export interface Chunks {

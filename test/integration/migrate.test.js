@@ -68,6 +68,18 @@ describe("-- MIGRATE (#12)", () => {
 		db.close();
 	});
 
+	test("a migration error that auto-aborts the transaction preserves the original error", () => {
+		const autoAbort = `${DIR}/auto_abort`;
+		fs.mkdirSync(autoAbort, { recursive: true });
+		fs.writeFileSync(
+			`${autoAbort}/001.sql`,
+			"-- MIGRATE: 1 abort\nCREATE TABLE u (id INTEGER PRIMARY KEY ON CONFLICT ROLLBACK) STRICT;\nINSERT INTO u VALUES (1);\nINSERT INTO u VALUES (1);",
+		);
+		assert.throws(
+			() => new SqlRiteSync({ path: `${DIR}/auto_abort.db`, dir: autoAbort }),
+			/UNIQUE constraint failed/,
+		);
+	});
 	test("concurrent openers apply a non-idempotent migration exactly once", async () => {
 		const seed = `${DIR}/seed`;
 		fs.mkdirSync(seed, { recursive: true });

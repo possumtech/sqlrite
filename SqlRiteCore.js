@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
 /**
  * @typedef {object} SqlRiteOptions
@@ -21,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
  * @property {string} type INIT, EXEC, TX, PREP, or MIGRATE.
  * @property {string} name Tag name.
  * @property {string} sql Block body.
- * @property {boolean} [bigint] PREP only: read integer columns as BigInt.
+ * @property {boolean} [bigint] Read integer outputs (PREP rows and EXEC/TX/PREP write metadata) as BigInt.
  * @property {number} [version] MIGRATE only: schema version recorded in user_version.
  */
 
@@ -41,6 +42,8 @@ export default class SqlRiteCore {
 
 	// Names that can never become methods on either facade.
 	static #RESERVED = new Set(["constructor", "close", "open", "ready"]);
+	// SQLite PRAGMA user_version is stored as a signed 32-bit integer in the DB header.
+	static #MAX_USER_VERSION = 0x7fff_ffff;
 	static #DEFAULT_TIMEOUT = 5000;
 	static #SQLITE_BUSY = 5;
 	static #BUSY_RETRY_INTERVAL = 10;
@@ -207,7 +210,7 @@ export default class SqlRiteCore {
 
 		for (const funcPath of paths) {
 			const resolved = resolve(funcPath);
-			const mod = await import(resolved);
+			const mod = await import(pathToFileURL(resolved).href);
 			const handler = mod.default;
 			if (typeof handler !== "function") {
 				throw new Error(`SqlRite: ${funcPath} must have a default export that is a function`);
@@ -254,11 +257,12 @@ export default class SqlRiteCore {
 		return readdirSync(dir, { withFileTypes: true, recursive: true })
 			.filter((f) => f.isFile() && f.name.endsWith(".sql"))
 			.map((f) => join(f.parentPath, f.name))
-			.toSorted((a, b) =>
-				basename(a).localeCompare(basename(b), undefined, {
-					numeric: true,
-					sensitivity: "base",
-				}),
+			.toSorted(
+				(a, b) =>
+					basename(a).localeCompare(basename(b), undefined, {
+						numeric: true,
+						sensitivity: "base",
+					}) || a.localeCompare(b),
 			);
 	}
 
@@ -296,6 +300,11 @@ export default class SqlRiteCore {
 						);
 					}
 					const version = Number(name);
+					if (version > SqlRiteCore.#MAX_USER_VERSION) {
+						throw new Error(
+							`SqlRite: MIGRATE version ${version} exceeds SQLite 32-bit user_version max (${SqlRiteCore.#MAX_USER_VERSION}) (${file})`,
+						);
+					}
 					const prevFile = versions.get(version);
 					if (prevFile) {
 						throw new Error(
@@ -316,6 +325,9 @@ export default class SqlRiteCore {
 					console.warn(
 						`SqlRite: duplicate name "${name}" (${type} in ${file}) overwrites (${prev.type} in ${prev.file})`,
 					);
+					const list = chunks[prev.type];
+					const index = list.findIndex((c) => c.name === name);
+					if (index !== -1) list.splice(index, 1);
 				}
 				if (type !== "INIT") {
 					seen.set(name, { type, file });
@@ -358,7 +370,7 @@ export default class SqlRiteCore {
 				db.exec(`PRAGMA user_version = ${m.version}`);
 				db.exec("COMMIT");
 			} catch (error) {
-				db.exec("ROLLBACK");
+				if (db.isTransaction) db.exec("ROLLBACK");
 				throw error;
 			}
 		}
@@ -373,7 +385,7 @@ export default class SqlRiteCore {
 		const templated = !params
 			? sql
 			: sql.replace(/\$(\w+)/g, (match, key) => {
-					if (!(key in params)) return match;
+					if (!Object.hasOwn(params, key)) return match;
 					const value = params[key];
 					if (value === null) return "NULL";
 					if (typeof value === "number") return String(value);
