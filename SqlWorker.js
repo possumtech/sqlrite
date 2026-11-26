@@ -64,7 +64,7 @@ port.on("message", (msg) => {
 			result = SqlRiteCore.result(metas.get(name));
 		} else if (type === "TX") {
 			const sql = SqlRiteCore.template(txs.get(name), params, `TX ${name}`);
-			db.exec("BEGIN");
+			db.exec("BEGIN IMMEDIATE");
 			try {
 				db.exec(sql);
 				db.exec("COMMIT");

@@ -134,9 +134,12 @@ sql.insertKv({ key: "role", val: "admin" }); // val is escaped, not bound
 ### -- TX (transactions)
 
 `-- EXEC` made transactional: the templated multi-statement body runs wrapped in
-`BEGIN` / `COMMIT`, and any error triggers `ROLLBACK` before the error is
-rethrown (async: rejects). The whole transaction lives in one SQL block — there
-is no JS composition step; in the async facade it is one Worker round-trip.
+`BEGIN IMMEDIATE` / `COMMIT`, and any error triggers `ROLLBACK` before the error
+is rethrown (async: rejects). Acquiring the write lock up front lets
+`busy_timeout` serialize concurrent writers instead of failing immediately with
+`SQLITE_BUSY` on a WAL read-to-write lock upgrade. The whole transaction lives
+in one SQL block — there is no JS composition step; in the async facade it is
+one Worker round-trip.
 
 ```sql
 -- TX: transfer

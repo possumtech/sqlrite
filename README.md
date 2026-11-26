@@ -34,7 +34,7 @@ becomes a method on the returned object.
 | `-- MIGRATE: <n>` | runs once per database | Versioned schema evolution recorded in `PRAGMA user_version` — atomic, exactly-once, no ledger table. `ALTER TABLE` belongs here. |
 | `-- PREP: <name>` | `db.<name>.{all,get,run}(params)` | Prepared statement — the **only** path for runtime or untrusted values. |
 | `-- EXEC: <name>` | `db.<name>(params)` | `db.exec()` of the block. **Trusted SQL only** — values are string-interpolated, not bound. |
-| `-- TX: <name>` | `db.<name>(params)` | `-- EXEC` wrapped in `BEGIN`/`COMMIT` (auto-`ROLLBACK` on error). Trusted SQL only. |
+| `-- TX: <name>` | `db.<name>(params)` | `-- EXEC` wrapped in `BEGIN IMMEDIATE`/`COMMIT` (auto-`ROLLBACK` on error). Trusted SQL only. |
 
 Directories are scanned recursively; files run sorted by basename, numerically
 (`001-*.sql` before `002-*.sql`). Duplicate `EXEC`/`PREP`/`TX` names warn — the

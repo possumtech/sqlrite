@@ -25,7 +25,7 @@ contract — read it before writing code against or inside this library.
 - Trust boundary: `-- PREP` binds parameters and is the only path for runtime
   or untrusted values. `-- EXEC` / `-- TX` string-interpolate — developer-
   authored SQL only. Routing user input through them is SQL injection.
-- Transactions are declarative: one `-- TX` block, `BEGIN`/`COMMIT`/auto-
+- Transactions are declarative: one `-- TX` block, `BEGIN IMMEDIATE`/`COMMIT`/auto-
   `ROLLBACK`. There is no JS transaction API by design.
 - Integers past 2^53 throw unless the tag carries the `bigint` flag.
 - JS `number` params bind as SQLite `REAL` (storage into `INTEGER` columns

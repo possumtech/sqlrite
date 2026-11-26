@@ -78,7 +78,7 @@ export default class SqlRiteSync {
 			const meta = tx.bigint ? this.#metaBig : this.#metaNum;
 			this[tx.name] = (params) => {
 				const sql = SqlRiteCore.template(tx.sql, params, `TX ${tx.name}`);
-				this.#db.exec("BEGIN");
+				this.#db.exec("BEGIN IMMEDIATE");
 				try {
 					this.#db.exec(sql);
 					this.#db.exec("COMMIT");
