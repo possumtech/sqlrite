@@ -136,6 +136,49 @@ describe("async read Worker pool (#14)", () => {
 		}
 	});
 
+	test("SQLITE_READONLY-rerouted PREP statements pin to the writer (#18)", async () => {
+		const sql = await SqlRite.open({
+			path: DB,
+			dir: DIR,
+			functions: FUNCTIONS,
+			readers: 1,
+		});
+		try {
+			// First call hits the reader, gets SQLITE_READONLY, reroutes to writer, and pins addItem.
+			const first = await sql.addItem.get({ id: 100, v: 1 });
+			assert.deepStrictEqual(first, { id: 100, v: 1 });
+
+			// Block the sole reader so any unpinned dispatch would stall behind it.
+			const blockingRead = sql.slow.get({ ms: 600 });
+			await delay(50);
+
+			const second = await Promise.race([
+				sql.addItem.get({ id: 101, v: 2 }),
+				delay(250).then(() => {
+					throw new Error("pinned RETURNING statement queued behind the busy reader");
+				}),
+			]);
+			assert.deepStrictEqual(second, { id: 101, v: 2 });
+
+			const third = await Promise.race([
+				sql.addItem.all({ id: 102, v: 3 }),
+				delay(250).then(() => {
+					throw new Error("pinned RETURNING .all() queued behind the busy reader");
+				}),
+			]);
+			assert.deepStrictEqual(third, [{ id: 102, v: 3 }]);
+
+			await blockingRead;
+
+			// Other read statements remain on the reader, not pinned to the writer.
+			await sql.recordWriter();
+			const ids = await sql.workerIds.get();
+			assert.notStrictEqual(ids.executing, ids.writer);
+		} finally {
+			await sql.close();
+		}
+	});
+
 	test("readers: 0 serializes PREP modes through the writer", async () => {
 		const sql = await SqlRite.open({
 			path: DB,

@@ -81,7 +81,8 @@ three modes:
   `-- TX` stay on the writer. One reader lets WAL-safe reads bypass long writes;
   multiple readers also let unrelated reads bypass one another. If SQLite
   rejects a `.get()` / `.all()` statement with `SQLITE_READONLY`, SqlRite
-  reroutes that call to the writer. This preserves result-returning mutations
+  reroutes that call to the writer and pins that statement name to the writer
+  for subsequent calls. This preserves result-returning mutations
   such as `INSERT ... RETURNING` without attempting to parse or classify SQL in
   JavaScript.
 - Bind with named parameters (`$name`, `:name`, `@name`). The JS interface takes
@@ -364,8 +365,8 @@ types.)
 - **Async ordering.** The default and in-memory async facades have one serialized
   Worker. File-backed instances configured with readers have one FIFO writer and
   a least-pending read pool. `.run()` / `-- EXEC` / `-- TX` use the writer;
-  `.get()` / `.all()` first use a reader and reroute to the writer on
-  `SQLITE_READONLY`. There is no total order across lanes. A concurrent read sees
+  `.get()` / `.all()` first use a reader and reroute (and pin that statement)
+  to the writer on `SQLITE_READONLY`. There is no total order across lanes. A concurrent read sees
   the last committed WAL snapshot when that statement begins; await an operation
   before issuing a dependent one.
 - **Reader connection scope.** When `readers > 0`, migrations and INIT finish
@@ -408,7 +409,8 @@ does not do.
 - **SQLite classifies optimistic reads.** With readers configured, file-backed
   async `.get()` / `.all()` calls try the read-only pool first. `SQLITE_READONLY`
   is an internal routing result, not a swallowed failure: the same call runs on
-  the writer and returns its rows. This preserves `... RETURNING` and avoids a
+  the writer, pins that statement name to the writer for subsequent calls, and
+  returns its rows. This preserves `... RETURNING` and avoids a
   JavaScript SQL parser or new `GET` / `ALL` / `RUN` tags.
 - **`busy_timeout` via the native `timeout` option, not a `busyTimeout` knob.**
   `DatabaseSync` already accepts `timeout`; SqlRite only defaults it non-zero

@@ -15,6 +15,8 @@ export default class SqlRite {
 	#readers = [];
 	#readerCount;
 	#readerCursor = 0;
+	/** @type {Set<string>} */
+	#writerPinned = new Set();
 	#id = 0;
 	/** @type {Map<number, { type: string, name?: string, params?: unknown, resolve: (value: unknown) => void, reject: (reason?: unknown) => void }>} */
 	#promises = new Map();
@@ -166,6 +168,7 @@ export default class SqlRite {
 		this.#completeWorkerCall(worker);
 
 		if (msg.retry === true) {
+			this.#writerPinned.add(/** @type {string} */ (promise.name));
 			this.#post(/** @type {Worker} */ (this.#writer), promise);
 			return;
 		}
@@ -210,8 +213,8 @@ export default class SqlRite {
 		}
 		for (const name of names.PREP) {
 			this[name] = {
-				all: (params) => this.#callWorker(this.#selectReader(), "PREP_ALL", name, params),
-				get: (params) => this.#callWorker(this.#selectReader(), "PREP_GET", name, params),
+				all: (params) => this.#callWorker(this.#selectReader(name), "PREP_ALL", name, params),
+				get: (params) => this.#callWorker(this.#selectReader(name), "PREP_GET", name, params),
 				run: (params) => this.#callWorker(writer, "PREP_RUN", name, params),
 			};
 		}
@@ -231,8 +234,10 @@ export default class SqlRite {
 		}
 	}
 
-	#selectReader() {
-		if (this.#readers.length === 0) return /** @type {Worker} */ (this.#writer);
+	#selectReader(name) {
+		if (this.#readers.length === 0 || this.#writerPinned.has(name)) {
+			return /** @type {Worker} */ (this.#writer);
+		}
 
 		let selected = this.#readerCursor;
 		let leastPending = Number.POSITIVE_INFINITY;
