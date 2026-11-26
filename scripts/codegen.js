@@ -71,6 +71,38 @@ export default class SqlRiteCore {
 `;
 
 /**
+ * Format extracted parameter keys as a TypeScript object literal type.
+ * @param {import("../SqlRiteCore.js").SqlParam[]} params
+ */
+function formatParamsObject(params) {
+	const fields = params.map(({ key }) => {
+		const prop = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? key : JSON.stringify(key);
+		return `${prop}: unknown`;
+	});
+	return `{ ${fields.join("; ")} }`;
+}
+
+/**
+ * Format parameter signature for `-- EXEC` / `-- TX` methods.
+ * @param {string} sql
+ */
+function formatExecParams(sql) {
+	const params = SqlRiteCore.extractParams(sql, true);
+	return params.length === 0
+		? "params?: Record<string, never>"
+		: `params: ${formatParamsObject(params)}`;
+}
+
+/**
+ * Format parameter type argument `P` for `-- PREP` statement interfaces.
+ * @param {string} sql
+ */
+function formatPrepParamType(sql) {
+	const params = SqlRiteCore.extractParams(sql);
+	return params.length === 0 ? "Record<string, never>" : formatParamsObject(params);
+}
+
+/**
  * @param {{ dir?: string | string[], output?: string, base?: boolean }} options
  */
 function generateTypes({ dir = "sql", output = "SqlRite.d.ts", base = false }) {
@@ -133,28 +165,30 @@ function generateTypes({ dir = "sql", output = "SqlRite.d.ts", base = false }) {
 		"	lastInsertRowid: bigint;",
 		"}",
 		"",
+		"export type SqlRiteParamArgs<P> = Record<string, never> extends P ? [params?: P] : [params: P];",
+		"",
 		"export interface SqlRitePreparedStatements<T = Record<string, unknown>, P = Record<string, unknown>> {",
-		"	all<R = T>(params?: P): Promise<R[]>;",
-		"	get<R = T>(params?: P): Promise<R | undefined>;",
-		"	run(params?: P): Promise<SqlRiteResult>;",
+		"	all<R = T>(...args: SqlRiteParamArgs<P>): Promise<R[]>;",
+		"	get<R = T>(...args: SqlRiteParamArgs<P>): Promise<R | undefined>;",
+		"	run(...args: SqlRiteParamArgs<P>): Promise<SqlRiteResult>;",
 		"}",
 		"",
 		"export interface SqlRiteBigIntPreparedStatements<T = Record<string, unknown>, P = Record<string, unknown>> {",
-		"	all<R = T>(params?: P): Promise<R[]>;",
-		"	get<R = T>(params?: P): Promise<R | undefined>;",
-		"	run(params?: P): Promise<SqlRiteBigIntResult>;",
+		"	all<R = T>(...args: SqlRiteParamArgs<P>): Promise<R[]>;",
+		"	get<R = T>(...args: SqlRiteParamArgs<P>): Promise<R | undefined>;",
+		"	run(...args: SqlRiteParamArgs<P>): Promise<SqlRiteBigIntResult>;",
 		"}",
 		"",
 		"export interface SqlRiteSyncPreparedStatements<T = Record<string, unknown>, P = Record<string, unknown>> {",
-		"	all<R = T>(params?: P): R[];",
-		"	get<R = T>(params?: P): R | undefined;",
-		"	run(params?: P): SqlRiteResult;",
+		"	all<R = T>(...args: SqlRiteParamArgs<P>): R[];",
+		"	get<R = T>(...args: SqlRiteParamArgs<P>): R | undefined;",
+		"	run(...args: SqlRiteParamArgs<P>): SqlRiteResult;",
 		"}",
 		"",
 		"export interface SqlRiteSyncBigIntPreparedStatements<T = Record<string, unknown>, P = Record<string, unknown>> {",
-		"	all<R = T>(params?: P): R[];",
-		"	get<R = T>(params?: P): R | undefined;",
-		"	run(params?: P): SqlRiteBigIntResult;",
+		"	all<R = T>(...args: SqlRiteParamArgs<P>): R[];",
+		"	get<R = T>(...args: SqlRiteParamArgs<P>): R | undefined;",
+		"	run(...args: SqlRiteParamArgs<P>): SqlRiteBigIntResult;",
 		"}",
 		"",
 		"export class SqlRiteSync {",
@@ -169,17 +203,19 @@ function generateTypes({ dir = "sql", output = "SqlRite.d.ts", base = false }) {
 
 	for (const exec of chunks.EXEC) {
 		const ret = exec.bigint ? "SqlRiteBigIntResult" : "SqlRiteResult";
-		lines.push(`	${exec.name}(params?: Record<string, unknown>): ${ret};`);
+		lines.push(`	${exec.name}(${formatExecParams(exec.sql)}): ${ret};`);
 	}
 	for (const tx of chunks.TX) {
 		const ret = tx.bigint ? "SqlRiteBigIntResult" : "SqlRiteResult";
-		lines.push(`	${tx.name}(params?: Record<string, unknown>): ${ret};`);
+		lines.push(`	${tx.name}(${formatExecParams(tx.sql)}): ${ret};`);
 	}
 	for (const prep of chunks.PREP) {
 		const iface = prep.bigint
 			? "SqlRiteSyncBigIntPreparedStatements"
 			: "SqlRiteSyncPreparedStatements";
-		lines.push(`	${prep.name}: ${iface};`);
+		lines.push(
+			`	${prep.name}: ${iface}<Record<string, unknown>, ${formatPrepParamType(prep.sql)}>;`,
+		);
 	}
 
 	lines.push("}", "", "export default class SqlRite {");
@@ -192,15 +228,17 @@ function generateTypes({ dir = "sql", output = "SqlRite.d.ts", base = false }) {
 
 	for (const exec of chunks.EXEC) {
 		const ret = exec.bigint ? "SqlRiteBigIntResult" : "SqlRiteResult";
-		lines.push(`	${exec.name}(params?: Record<string, unknown>): Promise<${ret}>;`);
+		lines.push(`	${exec.name}(${formatExecParams(exec.sql)}): Promise<${ret}>;`);
 	}
 	for (const tx of chunks.TX) {
 		const ret = tx.bigint ? "SqlRiteBigIntResult" : "SqlRiteResult";
-		lines.push(`	${tx.name}(params?: Record<string, unknown>): Promise<${ret}>;`);
+		lines.push(`	${tx.name}(${formatExecParams(tx.sql)}): Promise<${ret}>;`);
 	}
 	for (const prep of chunks.PREP) {
 		const iface = prep.bigint ? "SqlRiteBigIntPreparedStatements" : "SqlRitePreparedStatements";
-		lines.push(`	${prep.name}: ${iface};`);
+		lines.push(
+			`	${prep.name}: ${iface}<Record<string, unknown>, ${formatPrepParamType(prep.sql)}>;`,
+		);
 	}
 
 	lines.push("}", "");

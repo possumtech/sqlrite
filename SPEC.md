@@ -346,12 +346,14 @@ your project; point TypeScript at it with a
 { "compilerOptions": { "paths": { "@possumtech/sqlrite": ["./SqlRite.d.ts"] } } }
 ```
 
-The generated file drops the index signature, so a typo'd method name is a
-type error. Result shapes remain caller-supplied and may be stated at the
-operation, as in `db.findUser.get<User>({ id })`; codegen does not infer SQL
-result columns. Re-run after adding or renaming tags. (`--base` regenerates
-the static-only surface; the library's `prepack` uses it to build the shipped
-types.)
+The generated file drops the index signature and infers exact named parameter
+keys for every `-- PREP`, `-- EXEC`, and `-- TX` block (via `SqlRiteCore`'s
+lexical SQL scanner), so typo'd method names, missing required parameters, and
+unexpected parameter keys are all compile-time errors. Parameter values stay
+`unknown` and result shapes remain caller-supplied (`db.findUser.get<User>({ id })`);
+codegen does not infer SQL column or parameter value types. Re-run after adding,
+renaming, or changing parameters in tags. (`--base` regenerates the static-only
+surface; the library's `prepack` uses it to build the shipped types.)
 
 ## Limits & security
 

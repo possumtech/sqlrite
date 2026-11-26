@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const CODEGEN = path.resolve("scripts/codegen.js");
+const TSC = path.resolve("node_modules/.bin/tsc");
 let DIR = "";
 
 before(() => {
@@ -17,9 +18,12 @@ before(() => {
 	fs.mkdirSync(`${DIR}/base`, { recursive: true });
 	fs.writeFileSync(
 		`${DIR}/gen/sql/001.sql`,
-		"-- PREP: findUser bigint\nSELECT * FROM users WHERE id = $id;\n" +
+		"-- PREP: findUser bigint\nSELECT * FROM users WHERE id = $id AND role = :role;\n" +
+			"-- PREP: byIndex\nSELECT $1 AS n;\n" +
 			"-- EXEC: vacuumDb\nVACUUM;\n" +
-			"-- TX: moveFunds\nUPDATE a SET b = 1;",
+			"-- EXEC: insertKv\nINSERT INTO kv (k, v) VALUES ($key, $val);\n" +
+			"-- TX: moveFunds\nUPDATE a SET bal = bal - $amt WHERE id = $from;\nUPDATE a SET bal = bal + $amt WHERE id = $to;\n" +
+			"-- TX: resetCounters\nUPDATE counters SET n = 0;",
 	);
 	fs.writeFileSync(
 		`${DIR}/gen/migrations/002.sql`,
@@ -42,6 +46,10 @@ describe("codegen CLI", () => {
 		assert.match(dts, /readers\?: number;/);
 		assert.match(dts, /OFF can corrupt after an OS crash or power loss/);
 		assert.match(dts, /synchronous\?: "OFF" \| "NORMAL" \| "FULL" \| "EXTRA";/);
+		assert.match(
+			dts,
+			/export type SqlRiteParamArgs<P> = Record<string, never> extends P \? \[params\?: P] : \[params: P];/,
+		);
 		assert.match(dts, /\[method: string\]: any;/);
 		assert.match(dts, /\[Symbol\.asyncDispose\]\(\): Promise<void>;/);
 		assert.match(dts, /\n\}\n\nexport interface SqlRiteResult/);
@@ -57,16 +65,35 @@ describe("codegen CLI", () => {
 			core,
 			/static template\(sql: string, params\?: Record<string, unknown>, context\?: string\): string;/,
 		);
+		assert.match(
+			core,
+			/static extractParams\(sql: string, templateOnly\?: boolean\): SqlParam\[];/,
+		);
 	});
 
-	test("scanning .sql emits exact method types and drops the index signature", async () => {
+	test("scanning .sql emits exact method & named-parameter types and drops the index signature (#19)", async () => {
 		await run(process.execPath, [CODEGEN], { cwd: `${DIR}/gen` });
 		const dts = fs.readFileSync(`${DIR}/gen/SqlRite.d.ts`, "utf8");
-		assert.match(dts, /findUser: SqlRiteBigIntPreparedStatements;/);
-		assert.match(dts, /all<R = T>\(params\?: P\): Promise<R\[]>;/);
-		assert.match(dts, /get<R = T>\(params\?: P\): Promise<R \| undefined>;/);
-		assert.match(dts, /vacuumDb\(params\?: Record<string, unknown>\): Promise<SqlRiteResult>;/);
-		assert.match(dts, /moveFunds\(params\?: Record<string, unknown>\): SqlRiteResult;/);
+		assert.match(
+			dts,
+			/findUser: SqlRiteBigIntPreparedStatements<Record<string, unknown>, \{ id: unknown; role: unknown }>;/,
+		);
+		assert.match(
+			dts,
+			/byIndex: SqlRitePreparedStatements<Record<string, unknown>, \{ "1": unknown }>;/,
+		);
+		assert.match(dts, /all<R = T>\(\.\.\.args: SqlRiteParamArgs<P>\): Promise<R\[]>;/);
+		assert.match(dts, /get<R = T>\(\.\.\.args: SqlRiteParamArgs<P>\): Promise<R \| undefined>;/);
+		assert.match(dts, /vacuumDb\(params\?: Record<string, never>\): Promise<SqlRiteResult>;/);
+		assert.match(
+			dts,
+			/insertKv\(params: \{ key: unknown; val: unknown }\): Promise<SqlRiteResult>;/,
+		);
+		assert.match(
+			dts,
+			/moveFunds\(params: \{ amt: unknown; from: unknown; to: unknown }\): SqlRiteResult;/,
+		);
+		assert.match(dts, /resetCounters\(params\?: Record<string, never>\): SqlRiteResult;/);
 		assert.doesNotMatch(
 			dts,
 			/\[method: string\]/,
@@ -77,8 +104,97 @@ describe("codegen CLI", () => {
 	test("multiple directory arguments generate one exact method surface", async () => {
 		await run(process.execPath, [CODEGEN, "sql", "migrations"], { cwd: `${DIR}/gen` });
 		const dts = fs.readFileSync(`${DIR}/gen/SqlRite.d.ts`, "utf8");
-		assert.match(dts, /findUser: SqlRiteBigIntPreparedStatements;/);
-		assert.match(dts, /currentVersion: SqlRitePreparedStatements;/);
+		assert.match(
+			dts,
+			/findUser: SqlRiteBigIntPreparedStatements<Record<string, unknown>, \{ id: unknown; role: unknown }>;/,
+		);
+		assert.match(
+			dts,
+			/currentVersion: SqlRitePreparedStatements<Record<string, unknown>, Record<string, never>>;/,
+		);
+	});
+
+	test("generated types enforce exact method and parameter keys under tsc (#19)", async () => {
+		const checkDir = `${DIR}/gen`;
+		fs.writeFileSync(
+			`${checkDir}/check.ts`,
+			`import type SqlRite from "./SqlRite.js";
+import type { SqlRiteSync } from "./SqlRite.js";
+
+interface User { id: bigint; name: string }
+interface Meta { theme: string }
+declare const db: SqlRite;
+declare const sync: SqlRiteSync;
+const meta: Meta = { theme: "dark" };
+
+// Valid calls (including plain interfaces without index signatures)
+const _u: Promise<User | undefined> = db.findUser.get<User>({ id: 1n, role: meta });
+const _v = db.currentVersion.get();
+const _v2 = db.currentVersion.get({});
+const _idx = db.byIndex.get({ "1": 42 });
+const _vac = db.vacuumDb();
+const _vac2 = db.vacuumDb({});
+const _kv = db.insertKv({ key: "a", val: "b" });
+const _tx = sync.moveFunds({ amt: 10, from: 1, to: 2 });
+const _tx0 = sync.resetCounters();
+void [_u, _v, _v2, _idx, _vac, _vac2, _kv, _tx, _tx0];
+
+// @ts-expect-error missing required params object on PREP
+db.findUser.get();
+// @ts-expect-error missing required key on PREP
+db.findUser.get({ id: 1 });
+// @ts-expect-error typo/extra key on PREP
+db.findUser.get({ id: 1, role: "admin", extra: true });
+// @ts-expect-error extra key on zero-param PREP
+db.currentVersion.get({ typo: 1 });
+// @ts-expect-error missing required params on EXEC
+db.insertKv();
+// @ts-expect-error missing required key on EXEC
+db.insertKv({ key: "only" });
+// @ts-expect-error extra key on zero-param EXEC
+db.vacuumDb({ typo: 1 });
+// @ts-expect-error missing required key on TX
+sync.moveFunds({ amt: 10, from: 1 });
+// @ts-expect-error extra key on zero-param TX
+sync.resetCounters({ typo: 1 });
+// @ts-expect-error unknown method name
+db.noSuchMethod();
+`,
+		);
+		fs.writeFileSync(
+			`${checkDir}/tsconfig.json`,
+			JSON.stringify({
+				compilerOptions: {
+					strict: true,
+					noEmit: true,
+					module: "nodenext",
+					moduleResolution: "nodenext",
+					target: "esnext",
+					skipLibCheck: true,
+				},
+				include: ["SqlRite.d.ts", "check.ts"],
+			}),
+		);
+		await run(TSC, ["-p", `${checkDir}/tsconfig.json`]);
+
+		// Shipped --base declarations (including SqlRiteSync.d.ts and SqlRiteCore.d.ts) compile cleanly too.
+		fs.writeFileSync(
+			`${DIR}/base/tsconfig.json`,
+			JSON.stringify({
+				compilerOptions: {
+					strict: true,
+					noEmit: true,
+					module: "nodenext",
+					moduleResolution: "nodenext",
+					target: "esnext",
+					types: ["node"],
+					typeRoots: [path.resolve("node_modules/@types")],
+					skipLibCheck: true,
+				},
+				include: ["SqlRite.d.ts", "SqlRiteSync.d.ts", "SqlRiteCore.d.ts"],
+			}),
+		);
+		await run(TSC, ["-p", `${DIR}/base/tsconfig.json`]);
 	});
 
 	test("overwritten duplicate tag names emit only the winning declaration", async () => {
