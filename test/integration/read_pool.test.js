@@ -179,6 +179,49 @@ describe("async read Worker pool (#14)", () => {
 		}
 	});
 
+	test("readers reuse writer-parsed PREP chunks without re-scanning disk or compiling write-only statements (#21)", async () => {
+		const subRoot = path.join(DIR, "reader_lazy");
+		const sqlDir = path.join(subRoot, "sql");
+		const subDb = path.join(subRoot, "lazy.db");
+		const dropFn = path.join(subRoot, "dropSqlDir.js");
+		fs.mkdirSync(sqlDir, { recursive: true });
+		fs.writeFileSync(
+			dropFn,
+			`import fs from "node:fs";\nexport default () => { fs.rmSync(${JSON.stringify(sqlDir)}, { recursive: true, force: true }); return 1; };\n`,
+		);
+		fs.writeFileSync(
+			path.join(sqlDir, "001.sql"),
+			"-- INIT: tempAndDrop\n" +
+				"CREATE TEMP TABLE writer_only_temp (v INTEGER) STRICT;\n" +
+				"SELECT dropSqlDir();\n" +
+				"-- PREP: writeTemp\n" +
+				"INSERT INTO writer_only_temp (v) VALUES ($v);\n" +
+				"-- PREP: bigVal bigint\n" +
+				"SELECT 9007199254740993 AS big;",
+		);
+
+		await using sql = await SqlRite.open({
+			path: subDb,
+			dir: sqlDir,
+			functions: dropFn,
+			readers: 2,
+		});
+		assert.strictEqual(
+			fs.existsSync(sqlDir),
+			false,
+			"INIT must have removed sqlDir before readers opened",
+		);
+
+		// Write-only PREP against writer-local TEMP table works without breaking reader startup.
+		assert.strictEqual((await sql.writeTemp.run({ v: 7 })).changes, 1);
+
+		// Lazy preparation on readers preserves the bigint flag and caches compiled statements.
+		for (let i = 0; i < 4; i++) {
+			const row = await sql.bigVal.get();
+			assert.strictEqual(row.big, 9007199254740993n);
+		}
+	});
+
 	test("readers: 0 serializes PREP modes through the writer", async () => {
 		const sql = await SqlRite.open({
 			path: DB,

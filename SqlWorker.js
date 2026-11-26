@@ -3,7 +3,7 @@ import SqlRiteCore from "./SqlRiteCore.js";
 
 const port = /** @type {import("node:worker_threads").MessagePort} */ (parentPort);
 
-const { options, readOnly = false } = workerData;
+const { options, readOnly = false, preps } = workerData;
 const effectiveOptions = readOnly ? { ...options, readOnly: true } : options;
 const db = SqlRiteCore.openDb(effectiveOptions);
 
@@ -11,48 +11,68 @@ SqlRiteCore.initDb(db, effectiveOptions);
 await SqlRiteCore.registerFunctions(db, options.functions);
 
 const stmts = new Map();
+const prepDefs = new Map();
 const execs = new Map();
 const txs = new Map();
 const metas = new Map(); // name -> meta read (bigint or number) per the chunk's flag
-const metaNum = SqlRiteCore.prepareMeta(db, false);
-const metaBig = SqlRiteCore.prepareMeta(db, true);
 
-const chunks = SqlRiteCore.loadChunks(options);
+if (readOnly) {
+	// Readers receive parsed PREP chunks from the writer (no redundant disk scan)
+	// and compile statements lazily on first .get()/.all() so write-only statements
+	// are never prepared on read-only connections.
+	for (const prep of preps) {
+		prepDefs.set(prep.name, prep);
+	}
+	port.postMessage({ type: "READY" });
+} else {
+	const metaNum = SqlRiteCore.prepareMeta(db, false);
+	const metaBig = SqlRiteCore.prepareMeta(db, true);
+	const chunks = SqlRiteCore.loadChunks(options);
 
-if (!readOnly) {
 	SqlRiteCore.applyMigrations(db, chunks.MIGRATE);
 
 	for (const init of chunks.INIT) {
 		db.exec(SqlRiteCore.template(init.sql, options.params, `INIT ${init.name}`));
 	}
+
+	for (const exec of chunks.EXEC) {
+		execs.set(exec.name, exec.sql);
+		metas.set(exec.name, exec.bigint ? metaBig : metaNum);
+	}
+
+	for (const tx of chunks.TX) {
+		txs.set(tx.name, tx.sql);
+		metas.set(tx.name, tx.bigint ? metaBig : metaNum);
+	}
+
+	for (const prep of chunks.PREP) {
+		const stmt = db.prepare(prep.sql);
+		if (prep.bigint) stmt.setReadBigInts(true);
+		stmts.set(prep.name, stmt);
+		metas.set(prep.name, prep.bigint ? metaBig : metaNum);
+	}
+
+	port.postMessage({
+		type: "READY",
+		names: {
+			EXEC: chunks.EXEC.map((e) => e.name),
+			TX: chunks.TX.map((t) => t.name),
+			PREP: chunks.PREP.map((p) => p.name),
+		},
+		preps: options.readers > 0 ? chunks.PREP : undefined,
+	});
 }
 
-for (const exec of chunks.EXEC) {
-	execs.set(exec.name, exec.sql);
-	metas.set(exec.name, exec.bigint ? metaBig : metaNum);
+function getStmt(name) {
+	let stmt = stmts.get(name);
+	if (!stmt) {
+		const prep = prepDefs.get(name);
+		stmt = db.prepare(prep.sql);
+		if (prep.bigint) stmt.setReadBigInts(true);
+		stmts.set(name, stmt);
+	}
+	return stmt;
 }
-
-for (const tx of chunks.TX) {
-	txs.set(tx.name, tx.sql);
-	metas.set(tx.name, tx.bigint ? metaBig : metaNum);
-}
-
-for (const prep of chunks.PREP) {
-	const stmt = db.prepare(prep.sql);
-	if (prep.bigint) stmt.setReadBigInts(true);
-	stmts.set(prep.name, stmt);
-	metas.set(prep.name, prep.bigint ? metaBig : metaNum);
-}
-
-// Signal ready
-port.postMessage({
-	type: "READY",
-	names: {
-		EXEC: readOnly ? [] : chunks.EXEC.map((e) => e.name),
-		TX: readOnly ? [] : chunks.TX.map((t) => t.name),
-		PREP: chunks.PREP.map((p) => p.name),
-	},
-});
 
 port.on("message", (msg) => {
 	const { id, type, name, params } = msg;
@@ -74,9 +94,9 @@ port.on("message", (msg) => {
 			}
 			result = SqlRiteCore.result(metas.get(name));
 		} else if (type === "PREP_ALL") {
-			result = stmts.get(name).all(SqlRiteCore.jsonify(params));
+			result = getStmt(name).all(SqlRiteCore.jsonify(params));
 		} else if (type === "PREP_GET") {
-			result = stmts.get(name).get(SqlRiteCore.jsonify(params));
+			result = getStmt(name).get(SqlRiteCore.jsonify(params));
 		} else if (type === "PREP_RUN") {
 			stmts.get(name).run(SqlRiteCore.jsonify(params));
 			result = SqlRiteCore.result(metas.get(name));
@@ -95,6 +115,7 @@ port.on("message", (msg) => {
 			"errcode" in error &&
 			(Number(error.errcode) & 0xff) === 8
 		) {
+			stmts.delete(name);
 			port.postMessage({ id, retry: true });
 			return;
 		}

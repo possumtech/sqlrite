@@ -89,9 +89,9 @@ export default class SqlRite {
 	async #initialize(options) {
 		try {
 			const writer = /** @type {Worker} */ (this.#writer);
-			const names = await this.#workerReady(writer);
+			const { names, preps } = await this.#workerReady(writer);
 			this.#readers = Array.from({ length: this.#readerCount }, () =>
-				this.#createWorker(options, true),
+				this.#createWorker(options, true, preps),
 			);
 			await Promise.all(this.#readers.map((reader) => this.#workerReady(reader)));
 			this.#setupMethods(names);
@@ -118,9 +118,9 @@ export default class SqlRite {
 		return this.#writer ? [this.#writer, ...this.#readers] : [];
 	}
 
-	#createWorker(options, readOnly) {
+	#createWorker(options, readOnly, preps) {
 		const worker = new Worker(new URL("./SqlWorker.js", import.meta.url), {
-			workerData: { options, readOnly },
+			workerData: { options, readOnly, preps },
 		});
 		this.#pending.set(worker, 0);
 		worker.on("message", (msg) => this.#handleMessage(worker, msg));
@@ -139,7 +139,7 @@ export default class SqlRite {
 				if (msg.type !== "READY") return;
 				cleanup();
 				worker.unref();
-				resolve(msg.names);
+				resolve({ names: msg.names, preps: msg.preps });
 			};
 			const onError = (error) => {
 				cleanup();
