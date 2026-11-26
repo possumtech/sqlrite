@@ -107,18 +107,18 @@ three modes:
 `db.exec()` of the block (one or more statements) after `$var` templating. For
 developer-authored SQL with constant or developer-supplied inputs — DDL,
 `PRAGMA`s, maintenance. It is **not** a parameterized path: string values are
-single-quote escaped, numbers/booleans/`null` are inlined, and identifiers are
-not handled. Never pass untrusted input through `-- EXEC`; use `-- PREP` for
-runtime values.
+single-quote escaped, finite numbers/BigInts/booleans/`null` are inlined
+(`undefined` and non-finite numbers throw), and identifiers are not handled.
+Never pass untrusted input through `-- EXEC`; use `-- PREP` for runtime values.
 
-After templating, any parameter-shaped token (`$x`, `:x`, `@x`) left outside
-string literals, quoted identifiers, and comments throws
-`unbound parameter … in EXEC <name>` — under `db.exec` it would otherwise
-silently bind `NULL`. Dollar text inside quotes (`'cost: $5'`) and identifiers
-containing `$` stay legal, and dollar text can also arrive via a param value:
-substituted values land single-quoted and replacements are not re-scanned, so
-`{ msg: "costs $5" }` templates clean. The same check guards `-- TX` and
-`-- INIT`.
+Templating is lexically aware — `$var` tokens inside string literals, quoted
+identifiers, and comments are left untouched, and substituted replacements are
+not re-scanned (so `{ msg: "costs $5" }` templates clean). After substitution,
+any remaining parameter-shaped token (`$x`, `:x`, `@x`) outside quotes and
+comments throws `unbound parameter … in EXEC <name>` — under `db.exec` it would
+otherwise silently bind `NULL`. Dollar text inside quotes (`'cost: $5'`) and
+identifiers containing `$` (`a$b`) stay legal. The same check guards `-- TX`
+and `-- INIT`.
 
 ```sql
 -- EXEC: insertKv

@@ -77,7 +77,7 @@ function generateTypes({ dir = "sql", output = "SqlRite.d.ts", base = false }) {
 		"	path?: string;",
 		"	dir?: string | string[];",
 		"	functions?: string | string[];",
-		"	params?: Record<string, string | number | boolean | null>;",
+		"	params?: Record<string, string | number | bigint | boolean | null>;",
 		"	/**",
 		"	 * Read-only Workers per file-backed async instance (default 0).",
 		"	 * Total Workers are `1 + readers`; positive values are invalid with `:memory:`.",

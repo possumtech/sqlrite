@@ -149,13 +149,31 @@ describe("SqlRiteCore.template", () => {
 		assert.strictEqual(SqlRiteCore.template("name = $v", { v: "O'Brien" }), "name = 'O''Brien'");
 	});
 
-	test("inlines numbers, booleans, and null unquoted", () => {
+	test("inlines numbers, BigInts, booleans, and null unquoted", () => {
 		assert.strictEqual(
-			SqlRiteCore.template("$n $t $f $z", { n: 42, t: true, f: false, z: null }),
-			"42 1 0 NULL",
+			SqlRiteCore.template("$n $b $t $f $z", {
+				n: 42,
+				b: 9007199254740993n,
+				t: true,
+				f: false,
+				z: null,
+			}),
+			"42 9007199254740993 1 0 NULL",
 		);
 	});
 
+	test("throws on undefined and non-finite numeric values", () => {
+		assert.throws(
+			() => SqlRiteCore.template("SELECT $v", { v: undefined }),
+			/unsupported parameter type undefined for \$v/,
+		);
+		for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+			assert.throws(
+				() => SqlRiteCore.template("SELECT $v", { v: bad }),
+				/non-finite number for \$v/,
+			);
+		}
+	});
 	test("throws on an unbound $param instead of letting exec bind NULL", () => {
 		assert.throws(
 			() => SqlRiteCore.template("$known $missing", { known: 1 }),
@@ -195,9 +213,16 @@ describe("SqlRiteCore.template", () => {
 	});
 
 	test("identifiers containing $ are legal SQLite, not parameters", () => {
-		assert.strictEqual(SqlRiteCore.template("SELECT a$b FROM t", undefined), "SELECT a$b FROM t");
+		assert.strictEqual(SqlRiteCore.template("SELECT a$b FROM t", { b: 1 }), "SELECT a$b FROM t");
 	});
 
+	test("does not substitute $var inside string literals, quoted identifiers, or comments", () => {
+		const sql = `SELECT 'cost: $p', "col$p", $p; -- $p\n/* $p */ SELECT $p;`;
+		assert.strictEqual(
+			SqlRiteCore.template(sql, { p: 5 }),
+			`SELECT 'cost: $p', "col$p", 5; -- $p\n/* $p */ SELECT 5;`,
+		);
+	});
 	test("dollar text via a param value is quoted, not re-scanned", () => {
 		// String.replace does not re-scan replacements; the value lands single-quoted,
 		// so the unbound-token check never sees it. The escape hatch for dollar text.

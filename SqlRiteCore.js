@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
  * @property {string} [path] Database file path (default ":memory:").
  * @property {string|string[]} [dir] Directory or directories scanned for .sql files.
  * @property {string|string[]} [functions] Module path(s) for custom SQL functions.
- * @property {Record<string, string|number|boolean|null>} [params] $var substitutions for INIT blocks.
+ * @property {Record<string, string|number|bigint|boolean|null>} [params] $var substitutions for INIT blocks.
  * @property {number} [readers] Read-only Workers per file-backed async instance (default 0); total Workers are 1 + readers.
  * @property {number} [timeout] busy_timeout in ms (default 5000); 0 restores immediate SQLITE_BUSY.
  * @property {number} [cacheSize] cache_size: positive = pages, negative = KiB of memory.
@@ -356,7 +356,7 @@ export default class SqlRiteCore {
 			.toSorted((a, b) => a.version - b.version);
 
 		for (const m of pending) {
-			SqlRiteCore.#assertBound(m.sql, `MIGRATE ${m.version}`);
+			SqlRiteCore.#scan(m.sql, `MIGRATE ${m.version}`, undefined);
 			db.exec("BEGIN IMMEDIATE");
 			try {
 				// Re-check under the write lock: a concurrent opener may have won the race.
@@ -382,28 +382,46 @@ export default class SqlRiteCore {
 	 * @param {string} [context] Block identity for error messages.
 	 */
 	static template(sql, params, context = "SQL block") {
-		const templated = !params
-			? sql
-			: sql.replace(/\$(\w+)/g, (match, key) => {
-					if (!Object.hasOwn(params, key)) return match;
-					const value = params[key];
-					if (value === null) return "NULL";
-					if (typeof value === "number") return String(value);
-					if (typeof value === "boolean") return value ? "1" : "0";
-					return `'${String(value).replaceAll("'", "''")}'`;
-				});
-		SqlRiteCore.#assertBound(templated, context);
-		return templated;
+		return SqlRiteCore.#scan(sql, context, params);
 	}
 
 	/**
-	 * db.exec silently binds an unresolved parameter token as NULL — quiet data
-	 * loss. After templating, any parameter-shaped token outside string
-	 * literals, quoted identifiers, and comments is a fail-hard error.
-	 * @param {string} sql
+	 * Format a single value interpolated into trusted SQL (-- INIT / -- EXEC / -- TX).
+	 * Fails hard on undefined and non-finite numbers; inlines numbers, BigInts,
+	 * booleans, and null; single-quote escapes strings and other values via String().
+	 * @param {unknown} value
+	 * @param {string} key
 	 * @param {string} context
 	 */
-	static #assertBound(sql, context) {
+	static #formatTemplateValue(value, key, context) {
+		if (value === null) return "NULL";
+		if (value === undefined) {
+			throw new Error(`SqlRite: unsupported parameter type undefined for $${key} in ${context}`);
+		}
+		if (typeof value === "number") {
+			if (!Number.isFinite(value)) {
+				throw new Error(`SqlRite: non-finite number for $${key} in ${context}`);
+			}
+			return String(value);
+		}
+		if (typeof value === "bigint") return String(value);
+		if (typeof value === "boolean") return value ? "1" : "0";
+		return `'${String(value).replaceAll("'", "''")}'`;
+	}
+
+	/**
+	 * Single-pass SQL lexer: skips string literals, quoted identifiers, and comments.
+	 * Outside ignored regions, substitutes own `$var` keys from `params` (without
+	 * re-scanning replacements) and throws on any remaining parameter-shaped token
+	 * (`$x`, `:x`, `@x`), which db.exec would otherwise silently bind as NULL.
+	 * @param {string} sql
+	 * @param {string} context
+	 * @param {Record<string, unknown>} [params]
+	 */
+	static #scan(sql, context, params) {
+		let out = "";
+		let last = 0;
+
 		for (let i = 0; i < sql.length; i++) {
 			const char = sql[i];
 
@@ -422,14 +440,14 @@ export default class SqlRiteCore {
 
 			if (char === "-" && sql[i + 1] === "-") {
 				const end = sql.indexOf("\n", i + 2);
-				if (end === -1) return;
+				if (end === -1) break;
 				i = end;
 				continue;
 			}
 
 			if (char === "/" && sql[i + 1] === "*") {
 				const end = sql.indexOf("*/", i + 2);
-				if (end === -1) return;
+				if (end === -1) break;
 				i = end + 1;
 				continue;
 			}
@@ -441,9 +459,20 @@ export default class SqlRiteCore {
 			) {
 				let end = i + 2;
 				while (SqlRiteCore.#isWord(sql.charCodeAt(end))) end++;
+				if (char === "$" && params) {
+					const key = sql.slice(i + 1, end);
+					if (Object.hasOwn(params, key)) {
+						out += sql.slice(last, i) + SqlRiteCore.#formatTemplateValue(params[key], key, context);
+						last = end;
+						i = end - 1;
+						continue;
+					}
+				}
 				throw new Error(`SqlRite: unbound parameter ${sql.slice(i, end)} in ${context}`);
 			}
 		}
+
+		return last === 0 ? sql : out + sql.slice(last);
 	}
 
 	static #isWord(code) {
