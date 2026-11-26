@@ -91,11 +91,13 @@ A `-- PREP` method exposes three modes:
 | `.get(params)` | one row | row object or `undefined` |
 | `.all(params)` | many rows | array of rows |
 
-- On the async facade, `.get()` and `.all()` first try a read-only connection and
-  may complete concurrently with writes, observing the last committed WAL
-  snapshot. If the statement writes, SQLite rejects that lane and SqlRite
-  reroutes it to the writer, preserving `INSERT` / `UPDATE` / `DELETE ...
-  RETURNING`. Await an operation before issuing another that depends on it.
+- On the async facade, every operation uses the writer by default. When
+  `readers > 0` on a file-backed database, `.get()` and `.all()` first try a
+  read-only connection and may complete concurrently with writes, observing the
+  last committed WAL snapshot. If the statement writes, SQLite rejects that lane
+  and SqlRite reroutes it to the writer, preserving `INSERT` / `UPDATE` /
+  `DELETE ... RETURNING`. Await an operation before issuing another that depends
+  on it.
 - Bind with named parameters (`$name`, `:name`, `@name`). Pass an object; a
   leading `$`/`:`/`@` on keys is optional, so `{ name }` binds `$name`.
 - Object/array values are `JSON.stringify`-ed on the way in; output is **not**

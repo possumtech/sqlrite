@@ -178,8 +178,10 @@ the version inside it, so a lost race is a no-op, never a double-run.
 
 Rules, all fail-hard:
 
-- Versions are positive integers, unique across the directory set. A duplicate
-  (e.g. a branch merge where both sides claim `7`) throws at load.
+- Versions are positive 32-bit integers (`1`..`2^31 − 1`, matching SQLite's
+  `PRAGMA user_version`), unique across the directory set. An out-of-range or
+  duplicate version (e.g. a branch merge where both sides claim `7`) throws at
+  load.
 - No `$var` templating — migrations are deterministic text, or they are not a
   history. A parameter-shaped token in a pending migration throws at apply
   (under `db.exec` it would silently bind `NULL`).
@@ -359,10 +361,11 @@ types.)
   `SQLITE_READONLY`. There is no total order across lanes. A concurrent read sees
   the last committed WAL snapshot when that statement begins; await an operation
   before issuing a dependent one.
-- **Reader connection scope.** Migrations and INIT finish before the async reader
-  opens, so their committed schema and data are visible. Connection-local state
-  created by INIT, such as TEMP tables, exists only on the writer and cannot be
-  used by async `.get()` / `.all()` statements.
+- **Reader connection scope.** When `readers > 0`, migrations and INIT finish
+  before async readers open, so their committed schema and data are visible.
+  Connection-local state created by INIT, such as TEMP tables, exists only on
+  the writer and cannot be used by async `.get()` / `.all()` statements when a
+  read pool is configured.
 - **Idle instances don't hold the process.** The async facade unrefs its Worker
   whenever no call is in flight and refs it for each round-trip, so an unclosed
   instance can't pin the process while pending work is never dropped. Exiting
