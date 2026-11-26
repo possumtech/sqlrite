@@ -102,7 +102,9 @@ A `-- PREP` method exposes three modes:
   `DELETE ... RETURNING`. Await an operation before issuing another that depends
   on it.
 - Bind with named parameters (`$name`, `:name`, `@name`). Pass an object; a
-  leading `$`/`:`/`@` on keys is optional, so `{ name }` binds `$name`.
+  leading `$`/`:`/`@` on keys is optional, so `{ name }` binds `$name`. Omitted
+  named parameters throw rather than silently binding `NULL` — pass explicit
+  `null` when intended.
 - Object/array values are `JSON.stringify`-ed on the way in; output is **not**
   parsed — call `JSON.parse()` yourself. Array encoding pairs directly with
   SQLite's `json_each()` for dynamic `IN (...)` filters and bulk inserts — see

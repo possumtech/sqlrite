@@ -23,8 +23,10 @@ contract — read it before writing code against or inside this library.
   atomically, before `-- INIT`. Never edit an applied migration; put
   non-idempotent DDL (`ALTER TABLE`) here, never in `-- INIT`.
 - Trust boundary: `-- PREP` binds parameters and is the only path for runtime
-  or untrusted values. `-- EXEC` / `-- TX` string-interpolate — developer-
-  authored SQL only. Routing user input through them is SQL injection.
+  or untrusted values. Every named parameter referenced in a `-- PREP` block is
+  required (omitting one throws; pass explicit `null` for SQL `NULL`). `-- EXEC`
+  / `-- TX` string-interpolate — developer-authored SQL only. Routing user input
+  through them is SQL injection.
 - Transactions are declarative: one `-- TX` block, `BEGIN IMMEDIATE`/`COMMIT`/auto-
   `ROLLBACK`. There is no JS transaction API by design.
 - Integers past 2^53 throw unless the tag carries the `bigint` flag.

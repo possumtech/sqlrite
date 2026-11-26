@@ -34,6 +34,8 @@ import { pathToFileURL } from "node:url";
 
 /** @typedef {{ changes: number|bigint, lastInsertRowid: number|bigint }} SqlRiteResult */
 
+/** @typedef {{ key: string, token: string }} SqlParam */
+
 export default class SqlRiteCore {
 	// Captures: 1=type, 2=name, 3=trailing flags (rest of the tag line, e.g. "bigint";
 	// for MIGRATE a cosmetic label). MIGRATE names are versions: digits only.
@@ -417,22 +419,17 @@ export default class SqlRiteCore {
 	}
 
 	/**
-	 * Single-pass SQL lexer: skips string literals, quoted identifiers, and comments.
-	 * Outside ignored regions, substitutes own `$var` keys from `params` (without
-	 * re-scanning replacements) and throws on any remaining parameter-shaped token
-	 * (`$x`, `:x`, `@x`), which db.exec would otherwise silently bind as NULL.
+	 * Single-pass SQL lexer: skips string literals, quoted identifiers (`"`, `` ` ``, `[...]`),
+	 * and comments (`--`, `/* ... *\/`). Invokes `onParam` for every parameter-shaped token
+	 * (`$x`, `:x`, `@x`) outside ignored regions.
 	 * @param {string} sql
-	 * @param {string} context
-	 * @param {Record<string, unknown>} [params]
+	 * @param {(prefix: string, key: string, start: number, end: number) => void} onParam
 	 */
-	static #scan(sql, context, params) {
-		let out = "";
-		let last = 0;
-
+	static #forEachParam(sql, onParam) {
 		for (let i = 0; i < sql.length; i++) {
 			const char = sql[i];
 
-			if (char === "'" || char === '"') {
+			if (char === "'" || char === '"' || char === "`") {
 				const quote = char;
 				while (++i < sql.length) {
 					if (sql[i] !== quote) continue;
@@ -442,6 +439,13 @@ export default class SqlRiteCore {
 					}
 					break;
 				}
+				continue;
+			}
+
+			if (char === "[") {
+				const end = sql.indexOf("]", i + 1);
+				if (end === -1) break;
+				i = end;
 				continue;
 			}
 
@@ -466,18 +470,49 @@ export default class SqlRiteCore {
 			) {
 				let end = i + 2;
 				while (SqlRiteCore.#isWord(sql.charCodeAt(end))) end++;
-				if (char === "$" && params) {
-					const key = sql.slice(i + 1, end);
-					if (Object.hasOwn(params, key)) {
-						out += sql.slice(last, i) + SqlRiteCore.#formatTemplateValue(params[key], key, context);
-						last = end;
-						i = end - 1;
-						continue;
-					}
-				}
-				throw new Error(`SqlRite: unbound parameter ${sql.slice(i, end)} in ${context}`);
+				onParam(char, sql.slice(i + 1, end), i, end);
+				i = end - 1;
 			}
 		}
+	}
+
+	/**
+	 * Extract distinct named parameters referenced in a SQL block outside strings,
+	 * quoted identifiers, and comments, in order of first appearance.
+	 * @param {string} sql
+	 * @param {boolean} [templateOnly] Only collect `$var` template parameters (for EXEC / TX).
+	 * @returns {SqlParam[]}
+	 */
+	static extractParams(sql, templateOnly = false) {
+		/** @type {Map<string, string>} */
+		const found = new Map();
+		SqlRiteCore.#forEachParam(sql, (prefix, key) => {
+			if (templateOnly && prefix !== "$") return;
+			if (!found.has(key)) found.set(key, `${prefix}${key}`);
+		});
+		return Array.from(found, ([key, token]) => ({ key, token }));
+	}
+
+	/**
+	 * Substitute own `$var` keys from `params` (without re-scanning replacements)
+	 * and throw on any remaining parameter-shaped token (`$x`, `:x`, `@x`), which
+	 * db.exec would otherwise silently bind as NULL.
+	 * @param {string} sql
+	 * @param {string} context
+	 * @param {Record<string, unknown>} [params]
+	 */
+	static #scan(sql, context, params) {
+		let out = "";
+		let last = 0;
+
+		SqlRiteCore.#forEachParam(sql, (prefix, key, start, end) => {
+			if (prefix === "$" && params && Object.hasOwn(params, key)) {
+				out += sql.slice(last, start) + SqlRiteCore.#formatTemplateValue(params[key], key, context);
+				last = end;
+				return;
+			}
+			throw new Error(`SqlRite: unbound parameter ${prefix}${key} in ${context}`);
+		});
 
 		return last === 0 ? sql : out + sql.slice(last);
 	}
@@ -576,6 +611,24 @@ export default class SqlRiteCore {
 			result[cleanKey] = SqlRiteCore.#bindable(value, cleanKey);
 		}
 		return result;
+	}
+
+	/**
+	 * Normalize `-- PREP` parameters and fail hard if any named parameter
+	 * referenced in the statement was omitted (pass explicit `null` for SQL NULL).
+	 * @param {Record<string, unknown> | null | undefined} params
+	 * @param {SqlParam[]} required
+	 * @param {string} context
+	 * @returns {Record<string, import("node:sqlite").SQLInputValue>}
+	 */
+	static bindParams(params, required, context) {
+		const bound = SqlRiteCore.jsonify(params);
+		for (const { key, token } of required) {
+			if (!Object.hasOwn(bound, key)) {
+				throw new Error(`SqlRite: unbound parameter ${token} in ${context}`);
+			}
+		}
+		return bound;
 	}
 
 	/**

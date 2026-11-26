@@ -356,6 +356,52 @@ test("custom functions (multiple + single string)", async () => {
 	assert.strictEqual(sql2.getD.get({ x: 7 }).result, 14);
 });
 
+test("PREP fails hard on omitted named parameters across sync and async (#20)", async () => {
+	const dir = path.join(ROOT, "sql_prep_required");
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(
+		path.join(dir, "001.sql"),
+		"-- INIT: t\nCREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, role TEXT) STRICT;\n" +
+			"-- PREP: addUser\nINSERT INTO users (name, role) VALUES ($name, :role);\n" +
+			"-- PREP: findUser\nSELECT id, name, role FROM users WHERE id = @id;\n" +
+			"-- PREP: listUsers\nSELECT id, name, role FROM users ORDER BY id;",
+	);
+
+	// Sync facade
+	using syncSql = new SqlRiteSync({ dir });
+	assert.throws(
+		() => syncSql.addUser.run({ name: "Alice" }),
+		/unbound parameter :role in PREP addUser/,
+	);
+	assert.throws(() => syncSql.findUser.get(), /unbound parameter @id in PREP findUser/);
+	assert.throws(() => syncSql.findUser.all({}), /unbound parameter @id in PREP findUser/);
+	assert.strictEqual(syncSql.listUsers.all().length, 0, "failed run must not have mutated DB");
+	// Explicit null binds SQL NULL; prefixed keys satisfy the check
+	syncSql.addUser.run({ $name: "Alice", ":role": null });
+	assert.strictEqual(syncSql.findUser.get({ "@id": 1 }).role, null);
+
+	// Async Worker facade
+	await using asyncSql = await SqlRite.open({ dir });
+	await assert.rejects(
+		() => asyncSql.addUser.run({ name: "Bob" }),
+		/unbound parameter :role in PREP addUser/,
+	);
+	await assert.rejects(() => asyncSql.findUser.get(), /unbound parameter @id in PREP findUser/);
+	await assert.rejects(() => asyncSql.findUser.all({}), /unbound parameter @id in PREP findUser/);
+	assert.strictEqual((await asyncSql.listUsers.all()).length, 0);
+	await asyncSql.addUser.run({ name: "Bob", role: null });
+	assert.strictEqual((await asyncSql.findUser.get({ id: 1 })).role, null);
+
+	// Async in-thread facade (worker: false)
+	await using inThreadSql = await SqlRite.open({ dir, worker: false });
+	await assert.rejects(
+		() => inThreadSql.addUser.run({ name: "Carol" }),
+		/unbound parameter :role in PREP addUser/,
+	);
+	await inThreadSql.addUser.run({ name: "Carol", role: null });
+	assert.strictEqual((await inThreadSql.findUser.get({ id: 1 })).role, null);
+});
+
 test("Multi-directory support", () => {
 	const dir2 = path.join(ROOT, "sql2");
 	fs.mkdirSync(dir2, { recursive: true });

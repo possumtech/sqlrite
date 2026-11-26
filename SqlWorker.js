@@ -59,6 +59,9 @@ if (readOnly) {
 			TX: chunks.TX.map((t) => t.name),
 			PREP: chunks.PREP.map((p) => p.name),
 		},
+		prepParams: Object.fromEntries(
+			chunks.PREP.map((p) => [p.name, SqlRiteCore.extractParams(p.sql)]),
+		),
 		preps: options.readers > 0 ? chunks.PREP : undefined,
 	});
 }

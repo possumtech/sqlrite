@@ -17,6 +17,8 @@ export default class SqlRite {
 	#readerCursor = 0;
 	/** @type {Set<string>} */
 	#writerPinned = new Set();
+	/** @type {Map<string, import("./SqlRiteCore.js").SqlParam[]>} */
+	#prepParams = new Map();
 	#id = 0;
 	/** @type {Map<number, { type: string, name?: string, params?: unknown, resolve: (value: unknown) => void, reject: (reason?: unknown) => void }>} */
 	#promises = new Map();
@@ -89,12 +91,12 @@ export default class SqlRite {
 	async #initialize(options) {
 		try {
 			const writer = /** @type {Worker} */ (this.#writer);
-			const { names, preps } = await this.#workerReady(writer);
+			const { names, prepParams, preps } = await this.#workerReady(writer);
 			this.#readers = Array.from({ length: this.#readerCount }, () =>
 				this.#createWorker(options, true, preps),
 			);
 			await Promise.all(this.#readers.map((reader) => this.#workerReady(reader)));
-			this.#setupMethods(names);
+			this.#setupMethods(names, prepParams);
 			return this;
 		} catch (error) {
 			this.#closed = true;
@@ -139,7 +141,7 @@ export default class SqlRite {
 				if (msg.type !== "READY") return;
 				cleanup();
 				worker.unref();
-				resolve({ names: msg.names, preps: msg.preps });
+				resolve({ names: msg.names, prepParams: msg.prepParams, preps: msg.preps });
 			};
 			const onError = (error) => {
 				cleanup();
@@ -203,7 +205,7 @@ export default class SqlRite {
 		for (const worker of this.#pending.keys()) worker.terminate();
 	}
 
-	#setupMethods(names) {
+	#setupMethods(names, prepParams) {
 		const writer = /** @type {Worker} */ (this.#writer);
 		for (const name of names.EXEC) {
 			this[name] = (params) => this.#callWorker(writer, "EXEC", name, params);
@@ -212,6 +214,7 @@ export default class SqlRite {
 			this[name] = (params) => this.#callWorker(writer, "TX", name, params);
 		}
 		for (const name of names.PREP) {
+			this.#prepParams.set(name, prepParams[name]);
 			this[name] = {
 				all: (params) => this.#callWorker(this.#selectReader(name), "PREP_ALL", name, params),
 				get: (params) => this.#callWorker(this.#selectReader(name), "PREP_GET", name, params),
@@ -271,7 +274,13 @@ export default class SqlRite {
 	async #callWorker(worker, type, name, params) {
 		if (this.#closing || this.#closed) throw new Error("SqlRite instance is closed");
 		await this.#readyPromise;
-		const payload = type.startsWith("PREP_") ? SqlRiteCore.jsonify(params) : params;
+		const payload = type.startsWith("PREP_")
+			? SqlRiteCore.bindParams(
+					params,
+					/** @type {import("./SqlRiteCore.js").SqlParam[]} */ (this.#prepParams.get(name)),
+					`PREP ${name}`,
+				)
+			: params;
 		return this.#send(worker, type, name, payload);
 	}
 

@@ -92,12 +92,19 @@ export default class SqlRiteSync {
 			const stmt = this.#db.prepare(prep.sql);
 			if (prep.bigint) stmt.setReadBigInts(true);
 			const bigint = Boolean(prep.bigint || readBigInts);
+			const required = SqlRiteCore.extractParams(prep.sql);
+			const context = `PREP ${prep.name}`;
 
 			this[prep.name] = {
-				all: (params = {}) => stmt.all(SqlRiteCore.jsonify(params)),
-				get: (params = {}) => stmt.get(SqlRiteCore.jsonify(params)),
-				run: (params = {}) =>
-					SqlRiteCore.runPrepared(stmt, SqlRiteCore.jsonify(params), this.#meta, bigint),
+				all: (params) => stmt.all(SqlRiteCore.bindParams(params, required, context)),
+				get: (params) => stmt.get(SqlRiteCore.bindParams(params, required, context)),
+				run: (params) =>
+					SqlRiteCore.runPrepared(
+						stmt,
+						SqlRiteCore.bindParams(params, required, context),
+						this.#meta,
+						bigint,
+					),
 			};
 		}
 	}

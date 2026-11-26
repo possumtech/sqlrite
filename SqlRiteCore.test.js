@@ -197,8 +197,13 @@ describe("SqlRiteCore.template", () => {
 
 	test("dollar text inside string literals and comments is not a parameter", () => {
 		const sql =
-			`SELECT 'cost: $5' AS c, "quoted""$identifier"; -- refine $later\n` +
+			`SELECT 'cost: $5' AS c, "quoted""$identifier", \`bt\`\`$col\`, [bracket$col]; -- refine $later\n` +
 			"/* or $even later */ SELECT 'don''t $stop';";
+		assert.strictEqual(SqlRiteCore.template(sql, undefined), sql);
+	});
+
+	test("ignores parameter text in an unterminated bracket identifier", () => {
+		const sql = "SELECT [$unterminated";
 		assert.strictEqual(SqlRiteCore.template(sql, undefined), sql);
 	});
 
@@ -325,6 +330,38 @@ describe("SqlRiteCore.jsonify", () => {
 		assert.throws(
 			() => SqlRiteCore.jsonify({ u: undefined }),
 			/unsupported parameter type undefined for \$u/,
+		);
+	});
+});
+
+describe("SqlRiteCore.extractParams & bindParams (#20)", () => {
+	test("extracts distinct $, :, and @ parameter keys in order while skipping ignored regions", () => {
+		const sql =
+			"SELECT '$str', \"$dq\", `$bt`, [$br], a$b, $first, :second, @third, $first -- $comment\n" +
+			"/* :block */ WHERE x = :second;";
+		assert.deepStrictEqual(SqlRiteCore.extractParams(sql), [
+			{ key: "first", token: "$first" },
+			{ key: "second", token: ":second" },
+			{ key: "third", token: "@third" },
+		]);
+		assert.deepStrictEqual(SqlRiteCore.extractParams(sql, true), [
+			{ key: "first", token: "$first" },
+		]);
+	});
+
+	test("bindParams fails hard on omitted named parameters and allows explicit null", () => {
+		const required = SqlRiteCore.extractParams("SELECT $a, :b, @c");
+		assert.throws(
+			() => SqlRiteCore.bindParams({ a: 1, c: 3 }, required, "PREP sample"),
+			/unbound parameter :b in PREP sample/,
+		);
+		assert.throws(
+			() => SqlRiteCore.bindParams(undefined, required, "PREP sample"),
+			/unbound parameter \$a in PREP sample/,
+		);
+		assert.deepStrictEqual(
+			SqlRiteCore.bindParams({ $a: 1, ":b": null, "@c": true }, required, "PREP sample"),
+			{ a: 1, b: null, c: 1 },
 		);
 	});
 });

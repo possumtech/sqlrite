@@ -34,8 +34,9 @@ them is a paradigm break, not a refactor.
   runtime or untrusted values. `-- EXEC` and `-- TX` string-interpolate and are
   for developer-authored SQL only.
 - **Fail-hard, no silent loss.** Bad option types throw at construction; integers
-  past `2^53` throw rather than rounding; invalid tuning values throw at open.
-  Contract violations surface — they are not absorbed by fallbacks.
+  past `2^53` throw rather than rounding; invalid tuning values throw at open;
+  omitted named parameters throw rather than silently binding `NULL`. Contract
+  violations surface — they are not absorbed by fallbacks.
 - **Curated, not pass-everything.** The hardened posture and tuning knobs are a
   small, opinionated set, not a generic PRAGMA/option passthrough. Every default
   is overridable; the surface stays deliberately narrow.
@@ -87,7 +88,10 @@ three modes:
   JavaScript.
 - Bind with named parameters (`$name`, `:name`, `@name`). The JS interface takes
   an object; a leading `$`/`:`/`@` on keys is stripped, so `{ name }` binds
-  `$name`.
+  `$name`. Every named parameter referenced in the statement must be present in
+  `params` — omitting one throws `SqlRite: unbound parameter … in PREP <name>`
+  rather than letting SQLite silently bind `NULL`. Pass explicit `null`
+  (`{ name: null }`) when SQL `NULL` is intended.
 - Plain-object and array parameter values are `JSON.stringify`-ed on input.
   Output is **not** parsed — call `JSON.parse()` yourself.
 - Booleans bind as `1`/`0`. `TypedArray`s pass through and bind as `BLOB`.
