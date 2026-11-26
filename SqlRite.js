@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import SqlRiteCore from "./SqlRiteCore.js";
 import SqlRiteSync from "./SqlRiteSync.js";
 
 const INTERNAL = Symbol("SqlRiteInternal");
@@ -24,6 +25,7 @@ export default class SqlRite {
 	/** @type {Promise<void> | undefined} */
 	#closePromise;
 	#closing = false;
+	#shuttingDown = false;
 	#closed = false;
 
 	/**
@@ -98,7 +100,7 @@ export default class SqlRite {
 		worker.on("message", (msg) => this.#handleMessage(worker, msg));
 		worker.on("error", (error) => this.#fail(error));
 		worker.on("exit", (code) => {
-			if (!this.#closing && !this.#closed) {
+			if (!this.#closed && (!this.#shuttingDown || code !== 0)) {
 				this.#fail(new Error(`Worker stopped with exit code ${code}`));
 			}
 		});
@@ -215,17 +217,18 @@ export default class SqlRite {
 
 	#post(worker, call) {
 		const id = this.#id++;
+		worker.postMessage({ id, type: call.type, name: call.name, params: call.params });
 		const pending = this.#pending.get(worker) ?? 0;
 		if (pending === 0) worker.ref();
 		this.#pending.set(worker, pending + 1);
 		this.#promises.set(id, call);
-		worker.postMessage({ id, type: call.type, name: call.name, params: call.params });
 	}
 
 	async #callWorker(worker, type, name, params) {
 		if (this.#closing || this.#closed) throw new Error("SqlRite instance is closed");
 		await this.#readyPromise;
-		return this.#send(worker, type, name, params);
+		const payload = type.startsWith("PREP_") ? SqlRiteCore.jsonify(params) : params;
+		return this.#send(worker, type, name, payload);
 	}
 
 	#drain() {
@@ -250,6 +253,7 @@ export default class SqlRite {
 		await this.#readyPromise.catch(() => {});
 		await this.#drain();
 		if (this.#closed) return;
+		this.#shuttingDown = true;
 		await Promise.all(this.#workers().map((worker) => this.#send(worker, "CLOSE")));
 		this.#closed = true;
 	}
