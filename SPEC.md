@@ -382,6 +382,14 @@ types.)
 - **Async errors are structured-cloned.** A rejected call carries the worker's
   original error — class, message, stack, and `cause` survive the boundary;
   non-standard own properties (e.g. an `errcode`) do not.
+- **Row object prototypes differ across modes.** `SqlRiteSync` and `SqlRite`
+  with `worker: false` return `node:sqlite`'s native null-prototype row objects
+  (`[Object: null prototype]`), whereas default Worker mode (`worker: true`)
+  structured-clones rows across the Worker boundary into plain
+  `Object.prototype` objects. Code that checks `assert.deepStrictEqual` against
+  plain object literals or calls `Object.prototype` methods (`row.hasOwnProperty`)
+  should use `Object.hasOwn(row, key)` or normalize (`{ ...row }`) when
+  targeting both modes.
 
 ## Design decisions & non-goals
 
@@ -392,6 +400,14 @@ does not do.
   closure to its Worker, and a JS-composed transaction would violate SQL-first.
   Transactions are the declarative `-- TX` tag instead; the earlier
   `transaction(calls)` batch API was removed for the same reason.
+- **No parameter-bound multi-statement `-- TX`.** SQLite's `sqlite3_prepare_v3`
+  compiles exactly one statement per `StatementSync` (and `node:sqlite` does not
+  expose `pzTail` to iterate a multi-statement block), while `db.exec()` runs
+  multiple statements without parameter binding. Supporting bound multi-statement
+  blocks would require splitting SQL in JS or inventing a transaction language
+  above SQLite. `-- TX` therefore stays trusted-input-only; atomic multi-table
+  writes with untrusted runtime values belong in a single bound `-- PREP` backed
+  by schema-owned triggers (see [SQL-first patterns](#sql-first-patterns)).
 - **Single-Worker default.** Async execution requires moving SQLite off the main
   thread, not allocating a read pool. Every instance therefore defaults to one
   writer Worker and one connection. Applications opt into WAL-safe read/write
@@ -440,6 +456,71 @@ does not do.
   params (SQL-first). A library reading `SQLRITE_*` env vars would be a third,
   process-global, stringly-typed channel; env-driven config belongs to the host
   app (`--env-file` + `process.env` at the call site).
+
+## SQL-first patterns
+
+Common patterns that stay inside a single bound `-- PREP` without a query
+builder, batch API, or JS transaction wrapper:
+
+### Dynamic `IN (...)` filters and bulk inserts via `json_each()`
+
+Because `-- PREP` automatically `JSON.stringify`-s array and plain-object
+parameters, SQLite's built-in `json_each()` table-valued function handles
+variable-length lists and single-round-trip bulk writes directly in SQL:
+
+```sql
+-- PREP: usersByIds
+SELECT id, name
+FROM users
+WHERE id IN (SELECT value FROM json_each($ids));
+
+-- PREP: bulkInsertItems
+INSERT INTO items (name, qty)
+SELECT json_extract(value, '$.name'), json_extract(value, '$.qty')
+FROM json_each($rows);
+```
+```javascript
+const users = await db.usersByIds.all({ ids: [1, 4, 9] });
+await db.bulkInsertItems.run({
+	rows: [
+		{ name: "bolt", qty: 10 },
+		{ name: "nut", qty: 20 },
+	],
+});
+```
+
+### Atomic multi-table writes with untrusted runtime input
+
+`-- TX` interpolates parameters and must never receive untrusted runtime values.
+When an operation must update multiple tables atomically from arbitrary runtime
+input, model it as one bound `-- PREP` against a view (or staging table) with a
+schema-owned `INSTEAD OF INSERT` trigger. SQLite executes the trigger body
+atomically inside the single statement's implicit transaction, rolling back
+every write if any constraint fails:
+
+```sql
+-- INIT: publishSchema
+CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS tags (
+	entry_id TEXT NOT NULL REFERENCES entries(id),
+	tag TEXT NOT NULL,
+	PRIMARY KEY (entry_id, tag)
+) STRICT;
+CREATE VIEW IF NOT EXISTS publish_entry AS SELECT NULL AS id, NULL AS body, NULL AS tags;
+CREATE TRIGGER IF NOT EXISTS publish_entry_insert
+INSTEAD OF INSERT ON publish_entry
+BEGIN
+	INSERT INTO entries (id, body) VALUES (NEW.id, NEW.body);
+	INSERT INTO tags (entry_id, tag)
+	SELECT NEW.id, value FROM json_each(NEW.tags);
+END;
+
+-- PREP: publishEntry
+INSERT INTO publish_entry (id, body, tags) VALUES ($id, $body, $tags);
+```
+```javascript
+await db.publishEntry.run({ id: "e1", body: "untrusted $text 'quotes'", tags: ["sql", "wal"] });
+```
 
 ## Working with the source
 

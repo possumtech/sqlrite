@@ -104,7 +104,10 @@ A `-- PREP` method exposes three modes:
 - Bind with named parameters (`$name`, `:name`, `@name`). Pass an object; a
   leading `$`/`:`/`@` on keys is optional, so `{ name }` binds `$name`.
 - Object/array values are `JSON.stringify`-ed on the way in; output is **not**
-  parsed — call `JSON.parse()` yourself.
+  parsed — call `JSON.parse()` yourself. Array encoding pairs directly with
+  SQLite's `json_each()` for dynamic `IN (...)` filters and bulk inserts — see
+  [SPEC.md](SPEC.md#sql-first-patterns) (along with trigger-backed atomic
+  multi-table writes for untrusted runtime input).
 - Integers read as `number`; a value past `2^53 − 1` throws rather than silently
   rounding. Opt a statement into `BigInt` with a `bigint` flag on its tag — see
   [SPEC.md](SPEC.md#bigint-flag).
