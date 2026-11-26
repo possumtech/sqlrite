@@ -60,7 +60,10 @@ WAL-safe reads can proceed during long writes; use a larger value only for
 measured concurrent-read demand. The total is `1 + readers` Workers per instance.
 With a reader pool configured, `.get()` / `.all()` use the least-busy reader and
 SQLite reroutes result-returning mutations to the writer; `.run()` / `-- EXEC` /
-`-- TX` use the writer directly. An idle instance does not hold the process open;
+`-- TX` use the writer directly. For memory-constrained or high-density hosts
+where a dedicated Worker V8 isolate is undesirable, pass `worker: false` to keep
+the same async Promise API backed by an in-thread `SqlRiteSync` (mutually
+exclusive with `readers > 0`). An idle instance does not hold the process open;
 `close()` (or `await using`) is still the clean shutdown.
 
 ### Sync
@@ -124,7 +127,8 @@ SELECT * FROM users WHERE name REGEXP $pattern;
 | `dir` | `string \| string[]` | `"sql"` | Directories scanned for `.sql` files. |
 | `functions` | `string \| string[]` | — | JS module paths for custom SQL functions. |
 | `params` | `object` | — | `$var` substitutions for `-- INIT` blocks. |
-| `readers` | `number` | `0` | Read-only Workers per file-backed async instance. Total Workers: `1 + readers`; positive values are invalid with `:memory:`. |
+| `worker` | `boolean` | `true` | Run async `SqlRite` in Worker threads; set `false` for in-thread `SqlRiteSync` backing (invalid with `readers > 0`). |
+| `readers` | `number` | `0` | Read-only Workers per file-backed async instance. Total Workers: `1 + readers`; positive values are invalid with `:memory:` or `worker: false`. |
 | `synchronous` | `"OFF" \| "NORMAL" \| "FULL" \| "EXTRA"` | `"NORMAL"` | SQLite WAL synchronization policy, applied before migrations and `-- INIT`. |
 
 SqlRite opens with a hardened, WAL-mode posture (foreign keys on, defensive mode,

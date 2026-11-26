@@ -7,8 +7,10 @@ const INTERNAL = Symbol("SqlRiteInternal");
 export { SqlRiteSync };
 
 export default class SqlRite {
-	/** @type {import("node:worker_threads").Worker} */
+	/** @type {import("node:worker_threads").Worker | undefined} */
 	#writer;
+	/** @type {SqlRiteSync | undefined} */
+	#sync;
 	/** @type {import("node:worker_threads").Worker[]} */
 	#readers = [];
 	#readerCount;
@@ -42,19 +44,29 @@ export default class SqlRite {
 			dir: "sql",
 		};
 		const merged = { ...defaults, ...options };
+		if (merged.worker !== undefined && typeof merged.worker !== "boolean") {
+			throw new Error("SqlRite: worker must be a boolean");
+		}
 		if (
 			merged.readers !== undefined &&
 			(!Number.isSafeInteger(merged.readers) || merged.readers < 0)
 		) {
 			throw new Error("SqlRite: readers must be a non-negative safe integer");
 		}
+		if (merged.worker === false && (merged.readers ?? 0) > 0) {
+			throw new Error("SqlRite: readers cannot be used when worker is false");
+		}
 		if (merged.path === ":memory:" && (merged.readers ?? 0) > 0) {
 			throw new Error("SqlRite: readers cannot be used with an in-memory database");
 		}
 		this.#readerCount = merged.readers ?? 0;
 
-		this.#writer = this.#createWorker(merged, false);
-		this.#readyPromise = this.#initialize(merged);
+		if (merged.worker === false) {
+			this.#readyPromise = this.#initializeSync(merged);
+		} else {
+			this.#writer = this.#createWorker(merged, false);
+			this.#readyPromise = this.#initialize(merged);
+		}
 	}
 
 	/**
@@ -74,7 +86,8 @@ export default class SqlRite {
 
 	async #initialize(options) {
 		try {
-			const names = await this.#workerReady(this.#writer);
+			const writer = /** @type {Worker} */ (this.#writer);
+			const names = await this.#workerReady(writer);
 			this.#readers = Array.from({ length: this.#readerCount }, () =>
 				this.#createWorker(options, true),
 			);
@@ -88,8 +101,19 @@ export default class SqlRite {
 		}
 	}
 
+	async #initializeSync(options) {
+		try {
+			this.#sync = await SqlRiteSync.open(options);
+			this.#setupSyncMethods(this.#sync);
+			return this;
+		} catch (error) {
+			this.#closed = true;
+			throw error;
+		}
+	}
+
 	#workers() {
-		return [this.#writer, ...this.#readers];
+		return this.#writer ? [this.#writer, ...this.#readers] : [];
 	}
 
 	#createWorker(options, readOnly) {
@@ -142,7 +166,7 @@ export default class SqlRite {
 		this.#completeWorkerCall(worker);
 
 		if (msg.retry === true) {
-			this.#post(this.#writer, promise);
+			this.#post(/** @type {Worker} */ (this.#writer), promise);
 			return;
 		}
 
@@ -177,23 +201,38 @@ export default class SqlRite {
 	}
 
 	#setupMethods(names) {
+		const writer = /** @type {Worker} */ (this.#writer);
 		for (const name of names.EXEC) {
-			this[name] = (params) => this.#callWorker(this.#writer, "EXEC", name, params);
+			this[name] = (params) => this.#callWorker(writer, "EXEC", name, params);
 		}
 		for (const name of names.TX) {
-			this[name] = (params) => this.#callWorker(this.#writer, "TX", name, params);
+			this[name] = (params) => this.#callWorker(writer, "TX", name, params);
 		}
 		for (const name of names.PREP) {
 			this[name] = {
 				all: (params) => this.#callWorker(this.#selectReader(), "PREP_ALL", name, params),
 				get: (params) => this.#callWorker(this.#selectReader(), "PREP_GET", name, params),
-				run: (params) => this.#callWorker(this.#writer, "PREP_RUN", name, params),
+				run: (params) => this.#callWorker(writer, "PREP_RUN", name, params),
 			};
 		}
 	}
 
+	#setupSyncMethods(sync) {
+		for (const [name, member] of Object.entries(sync)) {
+			if (typeof member === "function") {
+				this[name] = (params) => this.#callSync(() => member(params));
+			} else {
+				this[name] = {
+					all: (params) => this.#callSync(() => member.all(params)),
+					get: (params) => this.#callSync(() => member.get(params)),
+					run: (params) => this.#callSync(() => member.run(params)),
+				};
+			}
+		}
+	}
+
 	#selectReader() {
-		if (this.#readers.length === 0) return this.#writer;
+		if (this.#readers.length === 0) return /** @type {Worker} */ (this.#writer);
 
 		let selected = this.#readerCursor;
 		let leastPending = Number.POSITIVE_INFINITY;
@@ -231,6 +270,12 @@ export default class SqlRite {
 		return this.#send(worker, type, name, payload);
 	}
 
+	async #callSync(fn) {
+		if (this.#closing || this.#closed) throw new Error("SqlRite instance is closed");
+		await this.#readyPromise;
+		return fn();
+	}
+
 	#drain() {
 		if (this.#promises.size === 0) return Promise.resolve();
 		return new Promise((resolve) => this.#drainResolvers.push(() => resolve(undefined)));
@@ -251,6 +296,12 @@ export default class SqlRite {
 
 	async #close() {
 		await this.#readyPromise.catch(() => {});
+		if (this.#sync) {
+			if (this.#closed) return;
+			this.#sync.close();
+			this.#closed = true;
+			return;
+		}
 		await this.#drain();
 		if (this.#closed) return;
 		this.#shuttingDown = true;

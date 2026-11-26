@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
  * @property {string|string[]} [dir] Directory or directories scanned for .sql files.
  * @property {string|string[]} [functions] Module path(s) for custom SQL functions.
  * @property {Record<string, string|number|bigint|boolean|null>} [params] $var substitutions for INIT blocks.
+ * @property {boolean} [worker] Run async SqlRite in Worker threads (default true). Set false to back the async facade with an in-thread SqlRiteSync instance (mutually exclusive with readers > 0).
  * @property {number} [readers] Read-only Workers per file-backed async instance (default 0); total Workers are 1 + readers.
  * @property {number} [timeout] busy_timeout in ms (default 5000); 0 restores immediate SQLITE_BUSY.
  * @property {number} [cacheSize] cache_size: positive = pages, negative = KiB of memory.

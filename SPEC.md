@@ -13,11 +13,13 @@ share one core:
 - `SqlRiteCore.js` — static utilities: file scan, tag parse, templating,
   PRAGMA/option setup, custom-function registration, write-metadata reads.
 - `SqlRiteSync.js` — sync facade over `DatabaseSync`.
-- `SqlRite.js` + `SqlWorker.js` — async facade; file-backed databases use a
-  writer Worker plus an optional configurable pool of read-only Workers behind
-  a promise-keyed message protocol. The pool is disabled by default. In-memory
-  databases always use one Worker because SQLite connections do not share
-  `:memory:` databases.
+- `SqlRite.js` + `SqlWorker.js` — async facade; by default (`worker: true`),
+  file-backed databases use a writer Worker plus an optional configurable pool
+  of read-only Workers behind a promise-keyed message protocol (pool disabled by
+  default; `:memory:` always uses one Worker because SQLite connections do not
+  share `:memory:` databases). Passing `worker: false` keeps the same async
+  Promise facade backed by an in-thread `SqlRiteSync` instance (zero Worker
+  isolates).
 - `scripts/codegen.js` — emits `SqlRite.d.ts` for the generated methods.
 
 ## Paradigm & invariants
@@ -223,7 +225,8 @@ default, pass `readBigInts: true` in options (it passes through to
 | `dir` | `string \| string[]` | `"sql"` | Directories scanned for `.sql` files. |
 | `functions` | `string \| string[]` | — | Module paths for custom SQL functions. |
 | `params` | `object` | — | `$var` substitutions for `-- INIT` blocks. |
-| `readers` | non-negative safe integer | `0` | Read-only Workers per file-backed async instance. Total Workers are `1 + readers`; positive values are invalid with `:memory:`. |
+| `worker` | `boolean` | `true` | Isolate async `SqlRite` in Worker threads. Set `false` to run the async facade in-thread via `SqlRiteSync` (zero Worker isolates; invalid with `readers > 0`). |
+| `readers` | non-negative safe integer | `0` | Read-only Workers per file-backed async instance. Total Workers are `1 + readers`; positive values are invalid with `:memory:` or `worker: false`. |
 
 All other keys pass through to the `node:sqlite` `DatabaseSync` constructor (e.g.
 `readOnly`, `allowExtension`). Unknown keys are ignored; invalid option types
@@ -392,6 +395,13 @@ does not do.
   value. Each reader adds one Worker and connection to that instance. Dispatch
   chooses the least-pending reader and rotates ties, so a long read does not
   attract unrelated work while an idle reader exists.
+- **Opt-in in-thread async mode (`worker: false`).** Worker isolation stays the
+  default so heavy SQL stays off the event loop, but each Worker carries a full
+  V8 isolate (~24 MiB RSS). On high-density multi-tenant hosts running many
+  mostly-idle daemons, `worker: false` preserves the identical `SqlRite` Promise
+  API and generated types backed by an in-thread `SqlRiteSync` instance — zero
+  Worker isolates at the deliberate trade-off of executing SQL on the calling
+  thread. Mutually exclusive with `readers > 0` (fail-hard).
 - **SQLite classifies optimistic reads.** With readers configured, file-backed
   async `.get()` / `.all()` calls try the read-only pool first. `SQLITE_READONLY`
   is an internal routing result, not a swallowed failure: the same call runs on
